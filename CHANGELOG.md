@@ -1,6 +1,6 @@
 # Changelog — oekit/network
 
-## [Unreleased]
+## [v0.14.0] — 2026-11-30
 
 - **BREAKING**（refactor）：wsutil 两处 Close 对齐「Close(ctx) error + sync.Once」仓规（matrix-tools code_pattern_gate B1，2026-11-28 治理波存量燃尽）——`Broadcaster.Close` / `Outbox.Close` 从 `Close()` 改为 `Close(ctx context.Context) error`。防重入守卫不变（Broadcaster 为 closed CompareAndSwap、Outbox 为 closeOnce，均已在组件方法体内），关停语义不变（同步断连 / 关 done 后写协程冲刷由 Wait() 承载），错误恒 nil。迁移：调用点 `x.Close()` → `x.Close(ctx)`（无业务 ctx 用 context.Background()）。仓内调用点已同步（含测试与包文档示例）。全矩阵无跨仓消费方（wsutil 仅 network 仓内使用）。
 
