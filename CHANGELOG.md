@@ -1,5 +1,9 @@
 # Changelog — oekit/network
 
+## [Unreleased]
+
+- **BREAKING**（refactor）：wsutil 两处 Close 对齐「Close(ctx) error + sync.Once」仓规（matrix-tools code_pattern_gate B1，2026-11-28 治理波存量燃尽）——`Broadcaster.Close` / `Outbox.Close` 从 `Close()` 改为 `Close(ctx context.Context) error`。防重入守卫不变（Broadcaster 为 closed CompareAndSwap、Outbox 为 closeOnce，均已在组件方法体内），关停语义不变（同步断连 / 关 done 后写协程冲刷由 Wait() 承载），错误恒 nil。迁移：调用点 `x.Close()` → `x.Close(ctx)`（无业务 ctx 用 context.Background()）。仓内调用点已同步（含测试与包文档示例）。全矩阵无跨仓消费方（wsutil 仅 network 仓内使用）。
+
 ## [v0.13.0] — 2026-11-29
 
 - refactor(mq)!: 删除 v1 订阅面 Subscriber/MQClient/MessageHandler/Subscription（#277）——全仓 0 导入者、0 实现者（活路径是 V2，v2 复用 Publisher/Requester 不变）；package 注释 v1 示例与 doc.go 提及同步删。BREAKING 迁移：订阅面用 mq_v2 的 SubscriberV2/MQClientV2/MessageHandlerV2/SubscriptionV2。

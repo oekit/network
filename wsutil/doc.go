@@ -10,7 +10,7 @@
 // 用法（广播）：
 //
 //	b := wsutil.NewBroadcaster()
-//	defer b.Close()
+//	defer b.Close(context.Background())
 //
 //	// 客户端加入房间
 //	b.Register("room:123", conn)
@@ -28,7 +28,7 @@
 //	ob := wsutil.NewOutbox(func(msg []byte) error {
 //		return conn.WriteMessage(websocket.TextMessage, msg)
 //	}, wsutil.OutboxOptions{QueueSize: 64})
-//	defer ob.Close()
+//	defer ob.Close(context.Background())
 //
 //	ob.Send(frame) // 永不阻塞；队列满了返回 false，处置由调用方决定
 package wsutil

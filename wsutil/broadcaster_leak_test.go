@@ -1,6 +1,8 @@
 package wsutil
 
 import (
+	"context"
+
 	"runtime"
 	"testing"
 	"time"
@@ -19,7 +21,7 @@ import (
 // 线性增长、永不回落。finalizer 不触发 = 强引用仍在 = 泄漏本体。
 func TestBroadcaster_UnregisterReleasesConnForGC(t *testing.T) {
 	b := NewBroadcaster()
-	defer b.Close()
+	defer b.Close(context.Background())
 
 	finalized := make(chan struct{})
 	conn := &mockConn{}
