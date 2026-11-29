@@ -1,5 +1,11 @@
 # Changelog — oekit/network
 
+## [v0.13.0] — 2026-11-29
+
+- refactor(mq)!: 删除 v1 订阅面 Subscriber/MQClient/MessageHandler/Subscription（#277）——全仓 0 导入者、0 实现者（活路径是 V2，v2 复用 Publisher/Requester 不变）；package 注释 v1 示例与 doc.go 提及同步删。BREAKING 迁移：订阅面用 mq_v2 的 SubscriberV2/MQClientV2/MessageHandlerV2/SubscriptionV2。
+
+关联问题单：network#277。
+
 ## [v0.12.1] — 2026-11-23
 
 - build: 依赖地板对齐（矩阵地板波次）——新地板：github.com/oekit/pkg v0.60.0 。零行为变化；已发布产物的 go.mod 地板此前滞后于矩阵登记版本，本版把新地板焊进已发布产物。
