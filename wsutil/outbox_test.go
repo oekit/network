@@ -1,6 +1,8 @@
 package wsutil
 
 import (
+	"context"
+
 	"errors"
 	"runtime"
 	"sync"
@@ -49,7 +51,7 @@ func (errFailed) Error() string { return "write failed" }
 func TestOutbox_WritesInOrder(t *testing.T) {
 	c := newCollector()
 	o := NewOutbox(c.write, OutboxOptions{QueueSize: 8})
-	defer o.Close()
+	defer o.Close(context.Background())
 
 	for i := 0; i < 5; i++ {
 		if !o.Send([]byte{byte('a' + i)}) {
@@ -84,7 +86,7 @@ func TestOutbox_OverflowNeverBlocks(t *testing.T) {
 	}, OutboxOptions{QueueSize: 2})
 	defer func() {
 		close(block)
-		o.Close()
+		o.Close(context.Background())
 	}()
 
 	// 第一个帧被写协程取走（写端卡住），接下来两个填满队列。
@@ -135,7 +137,7 @@ func TestOutbox_OverflowOnlyReports(t *testing.T) {
 		<-block
 		return nil
 	}, OutboxOptions{QueueSize: 1})
-	defer o.Close()
+	defer o.Close(context.Background())
 
 	o.Send([]byte("1"))
 	waitFor(t, "the writer to take the first frame", func() bool {
@@ -168,8 +170,8 @@ func TestOutbox_OverflowOnlyReports(t *testing.T) {
 func TestOutbox_SendAfterCloseIsSafe(t *testing.T) {
 	c := newCollector()
 	o := NewOutbox(c.write, OutboxOptions{})
-	o.Close()
-	o.Close() // 幂等
+	o.Close(context.Background())
+	o.Close(context.Background()) // 幂等
 
 	if o.Send([]byte("x")) {
 		t.Error("Send after Close must refuse the frame")
@@ -188,7 +190,7 @@ func TestOutbox_CloseDrainsPendingFrames(t *testing.T) {
 	}
 	// 等写协程把第一帧取走，剩下的留在队列里。
 	waitFor(t, "the first frame to be written", func() bool { return len(c.snapshot()) >= 1 })
-	o.Close()
+	o.Close(context.Background())
 	o.Wait()
 
 	got := c.snapshot()
@@ -216,7 +218,7 @@ func TestOutbox_WriteFailureStopsThePump(t *testing.T) {
 func TestOutbox_ConcurrentSenders(t *testing.T) {
 	c := newCollector()
 	o := NewOutbox(c.write, OutboxOptions{QueueSize: 1024})
-	defer o.Close()
+	defer o.Close(context.Background())
 
 	const senders, each = 8, 50
 	var wg sync.WaitGroup
@@ -251,7 +253,7 @@ func TestOutbox_SendCopiesTheFrame(t *testing.T) {
 		<-block
 		return c.write(msg)
 	}, OutboxOptions{QueueSize: 4})
-	defer o.Close()
+	defer o.Close(context.Background())
 
 	buf := []byte("hello")
 	o.Send(buf)
@@ -267,7 +269,7 @@ func TestOutbox_SendCopiesTheFrame(t *testing.T) {
 	copy(buf, "Xello")
 	close(block)
 	// 先 Close 再 Wait：写协程要等到 done 才会退出，否则 Wait 会一直等它。
-	o.Close()
+	o.Close(context.Background())
 	o.Wait()
 
 	got := c.snapshot()
@@ -302,7 +304,7 @@ func TestOutbox_WriteFailureCountsLostFrames(t *testing.T) {
 		<-gate
 		return c.write(msg)
 	}, OutboxOptions{QueueSize: 8})
-	defer o.Close()
+	defer o.Close(context.Background())
 
 	for i := 0; i < 5; i++ {
 		if !o.Send([]byte("x")) {
@@ -343,7 +345,7 @@ func TestOutbox_DoneDoesNotMeanDrained(t *testing.T) {
 		<-block
 		return nil
 	}, OutboxOptions{QueueSize: 4})
-	defer func() { close(block); o.Close() }()
+	defer func() { close(block); o.Close(context.Background()) }()
 
 	o.Send([]byte("1"))
 	waitFor(t, "the writer to take the frame", func() bool {
@@ -356,7 +358,7 @@ func TestOutbox_DoneDoesNotMeanDrained(t *testing.T) {
 	})
 	o.Send([]byte("2"))
 
-	o.Close()
+	o.Close(context.Background())
 	select {
 	case <-o.Done():
 	case <-time.After(3 * time.Second):
@@ -379,7 +381,7 @@ func TestOutbox_WriteFailureClosesTheAccounting(t *testing.T) {
 		<-gate // 第一次写挂到测试放行为止
 		return errors.New("the socket is gone")
 	}, OutboxOptions{QueueSize: 8})
-	defer o.Close()
+	defer o.Close(context.Background())
 
 	sentTrue := 0
 	for i := 0; i < 3; i++ {
@@ -426,9 +428,9 @@ func TestOutbox_DrainWriteFailureAlsoCountsInFlight(t *testing.T) {
 	if !o.Send([]byte("a")) || !o.Send([]byte("b")) {
 		t.Fatal("Send refused")
 	}
-	<-taken     // 写协程已取走第一帧（挂在 gate 上）
-	o.Close()   // Close ⇒ 写协程走 drain 分支（先冲刷再退出）
-	close(gate) // 放行：第一帧成功、第二帧失败
+	<-taken                       // 写协程已取走第一帧（挂在 gate 上）
+	o.Close(context.Background()) // Close ⇒ 写协程走 drain 分支（先冲刷再退出）
+	close(gate)                   // 放行：第一帧成功、第二帧失败
 	o.Wait()
 
 	if got := o.Written(); got != 1 {
@@ -471,7 +473,7 @@ func TestOutbox_SendFalseClosedVsFull(t *testing.T) {
 	}
 
 	// 管道已关的 false：Closed() 必须为 true，且不计 Dropped/Rejected。
-	o.Close()
+	o.Close(context.Background())
 	if o.Send([]byte("3")) {
 		t.Fatal("Send after Close returned true")
 	}
@@ -514,7 +516,7 @@ func TestOutbox_IdentityHoldsUnderBackpressure(t *testing.T) {
 		<-release // 第一次写挂到测试放行为止
 		return errors.New("the socket is gone")
 	}, OutboxOptions{QueueSize: 1})
-	defer o.Close()
+	defer o.Close(context.Background())
 
 	if !o.Send([]byte("1")) {
 		t.Fatal("Send refused frame 1 on an empty queue")
@@ -598,7 +600,7 @@ func TestOutbox_SendCloseRaceFramesNeverStranded(t *testing.T) {
 		for i := 0; i < round%17; i++ {
 			runtime.Gosched()
 		}
-		o.Close()
+		o.Close(context.Background())
 		close(stop)
 		wg.Wait()
 		o.Wait()

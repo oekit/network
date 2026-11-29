@@ -18,6 +18,7 @@ package wsutil
 // hertz-contrib、乃至任何自定义传输都能用同一份。
 
 import (
+	"context"
 	"fmt"
 	"sync"
 	"sync/atomic"
@@ -168,7 +169,10 @@ func cloneBytes(b []byte) []byte {
 
 // Close 关闭这条管道。
 //
-// 幂等。关闭后写协程会**冲刷队列里剩余的帧**再退出——正在推的最后一帧不该
+// 幂等（closeOnce，守卫落在组件自身方法体——仓规「Close(ctx) error +
+// sync.Once」，2026-11-28 治理波 B1 契约燃尽；ctx 暂不参与有界化：关闭即
+// 置位 + 关 done，写协程冲刷由 Wait() 承诺承载，错误恒 nil）。
+// 关闭后写协程会**冲刷队列里剩余的帧**再退出——正在推的最后一帧不该
 // 因为对端刚要走就被丢掉。
 //
 // 这个承诺没有例外（#117）：Close 持写锁置 closed、关 done，而 Send 的
@@ -176,9 +180,9 @@ func cloneBytes(b []byte) []byte {
 // 都已经把帧放进队列；之后不再有帧能入队。所以写协程冲刷到队列空时，队列
 // 里不会有「迟到的帧」，Send(true) − Written ≡ Dropped 的记账公式把关闭
 // 瞬间也闭合在内。
-func (o *Outbox) Close() {
+func (o *Outbox) Close(_ context.Context) error {
 	if o == nil {
-		return
+		return nil
 	}
 	o.closeOnce.Do(func() {
 		o.mu.Lock()
@@ -186,6 +190,7 @@ func (o *Outbox) Close() {
 		o.closed.Store(true)
 		close(o.done)
 	})
+	return nil
 }
 
 // Done 在管道关闭后被关闭。
@@ -285,14 +290,15 @@ func (o *Outbox) Closed() bool {
 func (o *Outbox) run() {
 	defer o.wg.Done()
 	// 写协程退出 ⇒ 这条连接到此为止（写失败、被关闭、或 panic 收编）。
-	defer o.Close()
+	// （defer 丢弃返回值：内部自关恒 nil——closeOnce 守卫的关闭动作无失败口径。）
+	defer o.Close(context.Background())
 	for {
 		select {
 		case msg := <-o.queue:
 			if err := o.writeSafe(msg); err != nil {
 				// 先置 closed（不再接受新帧），再记账 ——否则并发的 Send
-				// 还能往里塞，记账就不准了。
-				o.Close()
+				// 还能往里塞，记账就不准了。（写失败的自关无失败口径，恒 nil。）
+				o.Close(context.Background())
 				o.failInFlight()
 				return
 			}

@@ -1,6 +1,7 @@
 package wsutil
 
 import (
+	"context"
 	"encoding/json"
 	"sync"
 	"sync/atomic"
@@ -374,9 +375,14 @@ func (b *Broadcaster) GetRooms() []string {
 }
 
 // Close 关闭广播器，断开所有连接。
-func (b *Broadcaster) Close() {
+//
+// 签名即仓规「Close(ctx) error」单入口（2026-11-28 治理波 B1 契约燃尽）：
+// 防重入守卫为 closed 的 CompareAndSwap（首次调用置位，重复调用立即返回）；
+// ctx 暂不参与有界化——关停即断开全部连接（同步 close，无排空等待窗口），
+// 错误恒 nil。
+func (b *Broadcaster) Close(_ context.Context) error {
 	if !b.closed.CompareAndSwap(false, true) {
-		return
+		return nil
 	}
 	close(b.stop)
 	b.mu.Lock()
@@ -390,4 +396,5 @@ func (b *Broadcaster) Close() {
 	// 一并丢弃写锁条目（#142）：广播器关闭后不再有新写，残留条目只会
 	// 钉住 Conn；在途写的 releaseWriteLock 对已移除条目幂等（恒等校验）。
 	clear(b.writeMu)
+	return nil
 }

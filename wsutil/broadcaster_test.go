@@ -1,6 +1,8 @@
 package wsutil
 
 import (
+	"context"
+
 	"errors"
 	"sync"
 	"sync/atomic"
@@ -104,7 +106,7 @@ func (g *gateConn) WriteMessage(messageType int, data []byte) error {
 // cloneBytes 口径对齐。
 func TestBroadcaster_BroadcastClonesCallerBuffer(t *testing.T) {
 	b := NewBroadcaster()
-	defer b.Close()
+	defer b.Close(context.Background())
 
 	conn := newGateConn()
 	b.Register("room:clone", conn) // Register 经 run() 同步处理，返回即已入房
@@ -126,7 +128,7 @@ func TestBroadcaster_BroadcastClonesCallerBuffer(t *testing.T) {
 
 func TestBroadcaster_RegisterAndCount(t *testing.T) {
 	b := NewBroadcaster()
-	defer b.Close()
+	defer b.Close(context.Background())
 
 	c1 := &mockConn{}
 	c2 := &mockConn{}
@@ -153,7 +155,7 @@ func TestBroadcaster_RegisterAndCount(t *testing.T) {
 
 func TestBroadcaster_Broadcast(t *testing.T) {
 	b := NewBroadcaster()
-	defer b.Close()
+	defer b.Close(context.Background())
 
 	c1 := &mockConn{}
 	c2 := &mockConn{}
@@ -180,7 +182,7 @@ func TestBroadcaster_Broadcast(t *testing.T) {
 
 func TestBroadcaster_BroadcastEvent(t *testing.T) {
 	b := NewBroadcaster()
-	defer b.Close()
+	defer b.Close(context.Background())
 
 	c := &mockConn{}
 	b.Register("room:1", c)
@@ -202,7 +204,7 @@ func TestBroadcaster_BroadcastEvent(t *testing.T) {
 
 func TestBroadcaster_BroadcastToUnknownRoom(t *testing.T) {
 	b := NewBroadcaster()
-	defer b.Close()
+	defer b.Close(context.Background())
 
 	// 广播到不存在的房间不应 panic，也不应阻塞
 	b.Broadcast("nonexistent", []byte("data"))
@@ -210,7 +212,7 @@ func TestBroadcaster_BroadcastToUnknownRoom(t *testing.T) {
 
 func TestBroadcaster_Unregister(t *testing.T) {
 	b := NewBroadcaster()
-	defer b.Close()
+	defer b.Close(context.Background())
 
 	c := &mockConn{}
 	b.Register("room:1", c)
@@ -232,7 +234,7 @@ func TestBroadcaster_Unregister(t *testing.T) {
 // 修复后：直接调用 handleUnregister 内联清理，不阻塞。
 func TestBroadcaster_BroadcastFailingConn_NoDeadlock(t *testing.T) {
 	b := NewBroadcaster()
-	defer b.Close()
+	defer b.Close(context.Background())
 
 	failConn := &mockConn{writeErr: errors.New("connection closed")}
 	okConn := &mockConn{}
@@ -277,7 +279,7 @@ func TestBroadcaster_Close(t *testing.T) {
 		return b.GetRoomCount("room:1") == 1
 	})
 
-	b.Close()
+	b.Close(context.Background())
 
 	// Close 后所有房间应被清空
 	if got := b.GetTotalConnections(); got != 0 {
@@ -292,7 +294,7 @@ func TestBroadcaster_Close(t *testing.T) {
 // 上界,之后 run() 恢复消费 channel。
 func TestBroadcast_RunLoopStaysResponsiveWithSlowConn(t *testing.T) {
 	b := NewBroadcaster()
-	defer b.Close()
+	defer b.Close(context.Background())
 	b.waitTimeout = 200 * time.Millisecond // 同包直设实例字段,无全局竞态
 
 	slow := &blockingConn{deadlineHonored: false} // SetWriteDeadline no-op + 写永久阻塞
@@ -385,7 +387,7 @@ func (c *stuckWriteConn) WriteMessage(messageType int, data []byte) error {
 // 房间里；写恢复后下一轮照常投递）。
 func TestBroadcaster_NoConcurrentWritesToSameConn(t *testing.T) {
 	b := NewBroadcaster()
-	defer b.Close()
+	defer b.Close(context.Background())
 	b.waitTimeout = 100 * time.Millisecond
 
 	stuck := newStuckWriteConn()
@@ -456,7 +458,7 @@ func (b *Broadcaster) writeMuEntries() int {
 // 强引用把已断开的 Conn 连同读写缓冲钉死，轮换型推送服务内存无上界。
 func TestBroadcaster_WriteLockEntryReclaimedOnUnregister(t *testing.T) {
 	b := NewBroadcaster()
-	defer b.Close()
+	defer b.Close(context.Background())
 	conn := &mockConn{}
 	b.Register("room-a", conn)
 	b.Broadcast("room-a", []byte("m1"))
@@ -474,7 +476,7 @@ func TestBroadcaster_WriteLockEntryReclaimedOnUnregister(t *testing.T) {
 // 归还窗口后条目随之回收。安全回收协议两个方向都钉住。
 func TestBroadcaster_WriteLockEntryKeptWhileWriteInFlight(t *testing.T) {
 	b := NewBroadcaster()
-	defer b.Close()
+	defer b.Close(context.Background())
 	conn := newGateConn()
 	b.Register("room-a", conn)
 	b.Broadcast("room-a", []byte("m1"))
@@ -498,7 +500,7 @@ func TestBroadcaster_WriteLockEntryKeptWhileWriteInFlight(t *testing.T) {
 // 断开清零、不随历史连接数线性增长（修复前每见过一个 Conn 永久多一条）。
 func TestBroadcaster_WriteLockEntriesBoundedUnderConnChurn(t *testing.T) {
 	b := NewBroadcaster()
-	defer b.Close()
+	defer b.Close(context.Background())
 	for i := range 64 {
 		conn := &mockConn{}
 		b.Register("room", conn)

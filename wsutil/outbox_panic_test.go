@@ -11,6 +11,8 @@ package wsutil
 // 只对 error 路径成立，对 panic 路径仍假）。
 
 import (
+	"context"
+
 	"sync/atomic"
 	"testing"
 )
@@ -81,9 +83,9 @@ func TestOutbox_DrainWritePanicCountsInFlight(t *testing.T) {
 	if !o.Send([]byte("a")) || !o.Send([]byte("b")) {
 		t.Fatal("Send refused")
 	}
-	<-taken     // 写协程已取走第一帧（挂在 gate 上）
-	o.Close()   // Close ⇒ 写协程走 drain 分支（先冲刷再退出）
-	close(gate) // 放行：第一帧成功、第二帧 panic
+	<-taken                       // 写协程已取走第一帧（挂在 gate 上）
+	o.Close(context.Background()) // Close ⇒ 写协程走 drain 分支（先冲刷再退出）
+	close(gate)                   // 放行：第一帧成功、第二帧 panic
 	o.Wait()
 
 	if got := o.Written(); got != 1 {
