@@ -24,8 +24,8 @@ github.com/oekit/concurrency v0.42.0 h1:5iSV+rdUIdZ1+JkMgx/eUBY+Lf3fkA66ZeDvw2hF
 github.com/oekit/concurrency v0.42.0/go.mod h1:Kv+HC9reahI5Mz8zMddanXbnKL86DtdEJPdESjyey4k=
 github.com/oekit/logx v0.14.0 h1:zh89R4SPLFLQOeyyiI2hduQv8QT6DKNYchynzOfDxuQ=
 github.com/oekit/logx v0.14.0/go.mod h1:aIxiaegg9jzyvXhGXNcjq7ljAdVC2ERUCHqGN+thui0=
-github.com/oekit/pkg v0.65.0 h1:MP6N29c9tRJudn1HuOzKg0oNWIkMmqr3PLw4IhuJERk=
-github.com/oekit/pkg v0.65.0/go.mod h1:Cr6sJpBX2a0gAIgLa32+NY69h/UZtuN6L1ZdXtP9upo=
+github.com/oekit/pkg v0.67.0 h1:Cn3r8rPhIeysVFAsWSJdnSTHGl8dSy4gW+CxAPDkPk4=
+github.com/oekit/pkg v0.67.0/go.mod h1:Cr6sJpBX2a0gAIgLa32+NY69h/UZtuN6L1ZdXtP9upo=
 github.com/oekit/tracing v0.5.0 h1:+c6b6szVyO/gd1e5BGaYSitzx9TZCXfEXNlsAnHlRGE=
 github.com/oekit/tracing v0.5.0/go.mod h1:M6HiEXgiqcCMSAVA5KbldapFW+mZFM1qZlrBKNhcX9U=
 github.com/stretchr/testify v1.12.1 h1:EuwCh5fleGS7H32xRwO3wRGT7DxrDhLAT6FF8MpWDWE=
