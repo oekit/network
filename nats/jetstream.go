@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/nats-io/nats.go/jetstream"
@@ -14,12 +15,33 @@ import (
 	pkgerrors "github.com/oekit/pkg/errors"
 )
 
+type consumerKey struct {
+	stream   string
+	consumer string
+}
+
 // JetStream 是 NATS JetStream v2 API 客户端封装。
 // 使用新的 jetstream 包，提供持久化消息、至少一次投递保证、流和消费者管理。
+//
+// # 消费者句柄缓存（#296）
+//
+// Fetch / Next / Consume / Messages / ConsumerInfo 首次绑定 (stream, consumer)
+// 后将 jetstream.Consumer 句柄缓存在本地，后续调用直接复用，避免高频拉取每次
+// 额外发起 Stream() + Consumer() 两次网络 RTT。首次建立期仍执行存在性检查，
+// 保持防覆盖与 durable 语义（#99）。
+//
+// 缓存失效条件：
+//   - 懒恢复：使用缓存句柄期间收到 ErrConsumerNotFound / ErrConsumerDeleted /
+//     ErrStreamNotFound 时，自动驱逐该条缓存并重新建立一次；
+//   - 流删除：DeleteStream 时清理该流下全部缓存句柄；
+//   - 显式更新：CreateOrUpdateConsumer 成功后刷新对应消费者缓存；
+//   - 连接关闭：所属 Client.Close 时清空全部缓存句柄。
 type JetStream struct {
 	js jetstream.JetStream
 	// clientName 是建链时 WithName 的值（可空）：EnsureStream 缺省流名的派生源（#122）。
 	clientName string
+	// consumers 缓存已绑定的 consumerKey -> jetstream.Consumer 句柄（#296）。
+	consumers sync.Map
 }
 
 // NewJetStream 创建 JetStream v2 客户端。
@@ -28,7 +50,9 @@ func (c *Client) NewJetStream() (*JetStream, error) {
 	if err != nil {
 		return nil, pkgerrors.Wrap(err, "nats jetstream")
 	}
-	return &JetStream{js: js, clientName: c.opts.name}, nil
+	ret := &JetStream{js: js, clientName: c.opts.name}
+	c.registerCloseHook(ret.clearConsumerCache)
+	return ret, nil
 }
 
 // CreateStream 创建流（如果不存在）。
@@ -189,9 +213,14 @@ func (js *JetStream) Stream(ctx context.Context, name string) (jetstream.Stream,
 }
 
 // DeleteStream 删除流。
+// 删除成功后会清理该流下已缓存的消费者句柄（#296）。
 // nil ctx 按 context.Background 处理。
 func (js *JetStream) DeleteStream(ctx context.Context, name string) error {
-	return js.js.DeleteStream(ensureCtx(ctx), name)
+	if err := js.js.DeleteStream(ensureCtx(ctx), name); err != nil {
+		return err
+	}
+	js.invalidateStreamConsumers(name)
+	return nil
 }
 
 // Publish 发布消息到 JetStream 流。
@@ -216,6 +245,7 @@ func (js *JetStream) PublishJSON(ctx context.Context, subject string, v any, opt
 }
 
 // CreateOrUpdateConsumer 创建或更新消费者。
+// 成功后会刷新对应消费者句柄缓存（#296）。
 // nil ctx 按 context.Background 处理。
 func (js *JetStream) CreateOrUpdateConsumer(ctx context.Context, stream string, cfg jetstream.ConsumerConfig) (jetstream.Consumer, error) {
 	ctx = ensureCtx(ctx)
@@ -223,26 +253,76 @@ func (js *JetStream) CreateOrUpdateConsumer(ctx context.Context, stream string, 
 	if err != nil {
 		return nil, pkgerrors.Wrapf(err, "nats: get stream %s", stream)
 	}
-	return s.CreateOrUpdateConsumer(ctx, cfg)
+	cons, err := s.CreateOrUpdateConsumer(ctx, cfg)
+	if err != nil {
+		return nil, err
+	}
+	name := cfg.Name
+	if name == "" {
+		name = cfg.Durable
+	}
+	if name != "" {
+		js.consumers.Store(consumerKey{stream: stream, consumer: name}, cons)
+	}
+	return cons, nil
 }
 
-// getOrCreateConsumer 获取已有消费者，不存在时才创建。
-// 避免 CreateOrUpdateConsumer 覆盖已有消费者的配置（DeliverPolicy、AckPolicy 等）。
-func (js *JetStream) getOrCreateConsumer(ctx context.Context, stream, consumer string) (jetstream.Consumer, error) {
+// isConsumerGone 判断错误是否表示缓存的消费者或所属流已不存在/被删除，
+// 需要驱逐缓存并触发懒恢复重建（#296）。
+func isConsumerGone(err error) bool {
+	return errors.Is(err, jetstream.ErrConsumerNotFound) ||
+		errors.Is(err, jetstream.ErrConsumerDeleted) ||
+		errors.Is(err, jetstream.ErrStreamNotFound)
+}
+
+func (js *JetStream) invalidateConsumer(stream, consumer string) {
+	js.consumers.Delete(consumerKey{stream: stream, consumer: consumer})
+}
+
+func (js *JetStream) invalidateStreamConsumers(stream string) {
+	js.consumers.Range(func(k, _ any) bool {
+		if ck, ok := k.(consumerKey); ok && ck.stream == stream {
+			js.consumers.Delete(k)
+		}
+		return true
+	})
+}
+
+func (js *JetStream) clearConsumerCache() {
+	js.consumers.Range(func(k, _ any) bool {
+		js.consumers.Delete(k)
+		return true
+	})
+}
+
+// getOrCreateConsumer 获取已缓存或已有的消费者句柄，不存在时才创建（#296）。
+//
+// 首次建立期仍执行 Stream() + Consumer() 存在性检查，避免 CreateOrUpdateConsumer
+// 覆盖已有消费者的配置（DeliverPolicy、AckPolicy 等）并确保新建为 durable（#99）；
+// 绑定成功后写入本地句柄缓存，后续调用零控制面 RTT 直接复用。
+// 返回值 fromCache 表示是否命中缓存，供调用方在收到 NotFound/Deleted 时决定是否
+// 驱逐缓存并懒恢复重试一次。
+func (js *JetStream) getOrCreateConsumer(ctx context.Context, stream, consumer string) (jetstream.Consumer, bool, error) {
+	key := consumerKey{stream: stream, consumer: consumer}
+	if cached, ok := js.consumers.Load(key); ok {
+		return cached.(jetstream.Consumer), true, nil
+	}
+
 	s, err := js.js.Stream(ctx, stream)
 	if err != nil {
-		return nil, pkgerrors.Wrapf(err, "nats: get stream %s", stream)
+		return nil, false, pkgerrors.Wrapf(err, "nats: get stream %s", stream)
 	}
 	// 先尝试获取已有消费者
 	cons, err := s.Consumer(ctx, consumer)
 	if err == nil {
-		return cons, nil
+		js.consumers.Store(key, cons)
+		return cons, false, nil
 	}
 	// 仅在消费者确实不存在时创建；瞬时错误（网络抖动等）若误判为
 	// "不存在" 会以默认配置重建消费者，导致已有 DeliverPolicy 丢失、
 	// 整条流重新投递
 	if !errors.Is(err, jetstream.ErrConsumerNotFound) {
-		return nil, pkgerrors.Wrapf(err, "nats: get consumer %s", consumer)
+		return nil, false, pkgerrors.Wrapf(err, "nats: get consumer %s", consumer)
 	}
 	// 不存在则创建。必须建 **durable** 消费者（#99）：只给 Name 时服务端按
 	// 临时（ephemeral）消费者处理，强制 InactiveThreshold=5s（nats-server 的
@@ -250,10 +330,35 @@ func (js *JetStream) getOrCreateConsumer(ctx context.Context, stream, consumer s
 	// 删除；下次调用 ErrConsumerNotFound ⇒ 按默认配置重建 ⇒ ack 水位丢失、
 	// 整条流重新投递。Durable 与 Name 必须相等（上游 nats.go 的约束），
 	// durable 消费者不受空闲回收。
-	return s.CreateOrUpdateConsumer(ctx, jetstream.ConsumerConfig{
+	cons, err = s.CreateOrUpdateConsumer(ctx, jetstream.ConsumerConfig{
 		Name:    consumer,
 		Durable: consumer,
 	})
+	if err != nil {
+		return nil, false, err
+	}
+	js.consumers.Store(key, cons)
+	return cons, false, nil
+}
+
+// withConsumer 获取消费者句柄并执行 op；若命中缓存且 op 返回 NotFound/Deleted
+// 类错误，则驱逐缓存并懒恢复重建消费者后重试一次（#296）。
+func withConsumer[T any](ctx context.Context, js *JetStream, stream, consumer string, op func(jetstream.Consumer) (T, error)) (T, error) {
+	var zero T
+	cons, fromCache, err := js.getOrCreateConsumer(ctx, stream, consumer)
+	if err != nil {
+		return zero, pkgerrors.Wrapf(err, "nats: get consumer %s", consumer)
+	}
+	res, err := op(cons)
+	if err != nil && fromCache && isConsumerGone(err) {
+		js.invalidateConsumer(stream, consumer)
+		cons, _, err = js.getOrCreateConsumer(ctx, stream, consumer)
+		if err != nil {
+			return zero, pkgerrors.Wrapf(err, "nats: get consumer %s", consumer)
+		}
+		return op(cons)
+	}
+	return res, err
 }
 
 // safeJetMsgHandler 把用户 handler 的调用包进 panic 收编层（#166/#180，
@@ -299,11 +404,11 @@ func safeJetMsgHandler(stream, consumer string, handler jetstream.MessageHandler
 // **只由返回的 ConsumeContext 的 Stop()/Drain() 停止**（#103 文档化口径，
 // SDK 限制）。nil ctx 按 context.Background 处理。
 func (js *JetStream) Consume(ctx context.Context, stream, consumer string, handler jetstream.MessageHandler, opts ...jetstream.PullConsumeOpt) (jetstream.ConsumeContext, error) {
-	cons, err := js.getOrCreateConsumer(ensureCtx(ctx), stream, consumer)
-	if err != nil {
-		return nil, pkgerrors.Wrapf(err, "nats: get consumer %s", consumer)
-	}
-	return cons.Consume(safeJetMsgHandler(stream, consumer, handler), opts...)
+	ctx = ensureCtx(ctx)
+	wrapped := safeJetMsgHandler(stream, consumer, handler)
+	return withConsumer(ctx, js, stream, consumer, func(cons jetstream.Consumer) (jetstream.ConsumeContext, error) {
+		return cons.Consume(wrapped, opts...)
+	})
 }
 
 // Fetch 获取指定数量的消息（拉模式）。
@@ -318,11 +423,9 @@ func (js *JetStream) Consume(ctx context.Context, stream, consumer string, handl
 // nil ctx 按 context.Background 处理。
 func (js *JetStream) Fetch(ctx context.Context, stream, consumer string, batchSize int, opts ...jetstream.FetchOpt) (jetstream.MessageBatch, error) {
 	ctx = ensureCtx(ctx)
-	cons, err := js.getOrCreateConsumer(ctx, stream, consumer)
-	if err != nil {
-		return nil, pkgerrors.Wrapf(err, "nats: get consumer %s", consumer)
-	}
-	return fetchWithContext(ctx, cons, batchSize, opts...)
+	return withConsumer(ctx, js, stream, consumer, func(cons jetstream.Consumer) (jetstream.MessageBatch, error) {
+		return fetchWithContext(ctx, cons, batchSize, opts...)
+	})
 }
 
 // Next 获取下一条消息（拉模式，阻塞直到超时）。
@@ -332,11 +435,9 @@ func (js *JetStream) Fetch(ctx context.Context, stream, consumer string, batchSi
 // nil ctx 按 context.Background 处理。
 func (js *JetStream) Next(ctx context.Context, stream, consumer string, opts ...jetstream.FetchOpt) (jetstream.Msg, error) {
 	ctx = ensureCtx(ctx)
-	cons, err := js.getOrCreateConsumer(ctx, stream, consumer)
-	if err != nil {
-		return nil, pkgerrors.Wrapf(err, "nats: get consumer %s", consumer)
-	}
-	return nextWithContext(ctx, cons, opts...)
+	return withConsumer(ctx, js, stream, consumer, func(cons jetstream.Consumer) (jetstream.Msg, error) {
+		return nextWithContext(ctx, cons, opts...)
+	})
 }
 
 // Messages 创建消息迭代器（拉模式，持续消费）。
@@ -345,21 +446,19 @@ func (js *JetStream) Next(ctx context.Context, stream, consumer string, opts ...
 // 只由返回的 MessagesContext 的 Stop()/Drain() 停止（#103 文档化口径，
 // SDK 限制）。nil ctx 按 context.Background 处理。
 func (js *JetStream) Messages(ctx context.Context, stream, consumer string) (jetstream.MessagesContext, error) {
-	cons, err := js.getOrCreateConsumer(ensureCtx(ctx), stream, consumer)
-	if err != nil {
-		return nil, pkgerrors.Wrapf(err, "nats: get consumer %s", consumer)
-	}
-	return cons.Messages()
+	ctx = ensureCtx(ctx)
+	return withConsumer(ctx, js, stream, consumer, func(cons jetstream.Consumer) (jetstream.MessagesContext, error) {
+		return cons.Messages()
+	})
 }
 
 // ConsumerInfo 获取消费者信息。
 // nil ctx 按 context.Background 处理。
 func (js *JetStream) ConsumerInfo(ctx context.Context, stream, consumer string) (*jetstream.ConsumerInfo, error) {
-	cons, err := js.getOrCreateConsumer(ensureCtx(ctx), stream, consumer)
-	if err != nil {
-		return nil, pkgerrors.Wrapf(err, "nats: get consumer %s", consumer)
-	}
-	return cons.Info(ensureCtx(ctx))
+	ctx = ensureCtx(ctx)
+	return withConsumer(ctx, js, stream, consumer, func(cons jetstream.Consumer) (*jetstream.ConsumerInfo, error) {
+		return cons.Info(ctx)
+	})
 }
 
 // StreamInfo 获取流信息。

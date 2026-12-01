@@ -33,6 +33,27 @@ type Client struct {
 	// Drain() 是异步的——立即返回，排空在内部 goroutine 里进行、完成后才
 	// 关闭连接；Close(ctx) 靠它等「真正排空完成」，而不是 Drain() 的返回。
 	closedc chan struct{}
+
+	// closeHooks 记录需要在 Client.Close 时执行的清理钩子（如 JetStream
+	// consumer 句柄缓存清理，#296）。
+	closeHooksMu sync.Mutex
+	closeHooks   []func()
+}
+
+func (c *Client) registerCloseHook(fn func()) {
+	c.closeHooksMu.Lock()
+	c.closeHooks = append(c.closeHooks, fn)
+	c.closeHooksMu.Unlock()
+}
+
+func (c *Client) runCloseHooks() {
+	c.closeHooksMu.Lock()
+	hooks := c.closeHooks
+	c.closeHooks = nil
+	c.closeHooksMu.Unlock()
+	for _, fn := range hooks {
+		fn()
+	}
 }
 
 // NatsOption 配置 Client 的可选参数。
@@ -177,6 +198,7 @@ func (c *Client) Close(ctx context.Context) error {
 	ctx = contextx.OrBackground(ctx)
 	var closeErr error
 	c.closeOnce.Do(func() {
+		defer c.runCloseHooks()
 		if err := c.conn.Drain(); err != nil {
 			// Drain 拒绝启动：回退强制关闭，确保连接被释放。以下三种错误都是
 			// 「上游已把连接强制关闭、目标态已达成」，按本方法口径不算错误：
