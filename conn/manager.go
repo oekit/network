@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"github.com/oekit/concurrency/async"
+	"github.com/oekit/concurrency/retry"
 	"github.com/oekit/logx"
 )
 
@@ -224,27 +225,23 @@ func (m *Manager) doDial() net.Conn {
 // Exponential 计算指数退避时间（带 ±50% 抖动），上限 1 分钟。
 // 用于避免重连风暴（thundering herd）。
 //
-// 输入被夹进 [正数, 半分钟] 再翻倍（#102）：此前的 `d *= 2` 无溢出检查，
-// d 接近 math.MaxInt64 时翻倍回绕成负数，而「> time.Minute」的钳制对负数
-// 不成立 ⇒ 导出函数直接返回负退避——交给 time.After 等价于立即触发，恰是
-// 它要防的重连风暴。现在乘法前先判界（> 半分钟即置为上限，翻倍必然越界），
-// 结果再钳一次上限、并对非正数兜底一个最小正退避——「上限 1 分钟」对任何
-// int64 都成立。
+// 翻倍+溢出饱和的公式实现单源在 retry.SaturatedBackoff（此前的 `d *= 2`
+// 本地版与 retry 各持一份 #102/#283 护栏，护栏判据已实际漂移——收敛后
+// 「翻倍回绕成负退避」类修复只需打单源一处）。attempt=2 即「自当前值
+// 翻倍一次」，1 分钟封顶由 maxDelay 表达；对 > 半分钟的入参，单源饱和
+// 与旧实现「直接置为上限」结果一致。
+//
+// ±50% 双向乘法抖动保留本地：timex.AddJitter 是单边向上，重连风暴防护
+// 需要双向抖动打散多实例的重连相位。结果仍钳一次上限，非正数兜底一个
+// 最小正退避——「上限 1 分钟」对任何 int64 都成立。
 func Exponential(d time.Duration) time.Duration {
-	if d > time.Minute/2 {
-		// 翻倍必越上限，直接置为上限（翻倍后的钳制结果与此一致）
-		d = time.Minute
-	} else {
-		// 此时 d ≤ 半分钟 ⇒ d*2 ≤ 1 分钟，不会回绕
-		d *= 2
+	d = retry.SaturatedBackoff(d, time.Minute, 2)
+	if d > 0 {
+		d = time.Duration(int64(float64(int64(d)) * (rand.Float64() + 0.5)))
 	}
-	jitter := rand.Float64() + 0.5
-	d = time.Duration(int64(float64(d.Nanoseconds()) * jitter))
 	if d > time.Minute {
 		d = time.Minute
 	}
-	// 非正数兜底：极端入参（翻倍/抖动回绕）或调用方传了 ≤0 的输入时，
-	// 不退化为「无退避的立即重连」
 	if d <= 0 {
 		d = time.Nanosecond
 	}
