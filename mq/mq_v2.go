@@ -10,6 +10,10 @@ import (
 // 见 doc.go；0.x 允许 breaking，发布/请求两半 [Publisher]/[Requester]
 // 未动）。
 //
+// ⚠️ 契约先行、实现待后端（#296）：截至 v0.14.1 无后端适配器，
+// nats/JetStream 消费方当前直连 SDK；实现落位前请勿在产品代码按此契约编程
+// （仅测试 fake）。
+//
 // 设计目标：JetStream/NATS 的至少一次投递（显式 Ack、Nak 重投、毒丸
 // Term）与订阅生命周期（ctx 上界、有界 Unsubscribe）必须在**接口层面**
 // 可表达，接入方不必绕过门面直连 SDK。
