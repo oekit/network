@@ -450,16 +450,37 @@ func TestOutbox_DrainWriteFailureAlsoCountsInFlight(t *testing.T) {
 // 队列满（Closed()=false，慢消费者）。文档示例把 false 一律当慢消费者断
 // 对端——管道已关时那样做是误伤。
 func TestOutbox_SendFalseClosedVsFull(t *testing.T) {
-	block := make(chan struct{})
-	defer close(block)
+	taken := make(chan struct{})
+	release := make(chan struct{})
 	o := NewOutbox(func([]byte) error {
-		<-block // 一直挂着：队列不会被消费
+		select {
+		case <-taken:
+		default:
+			close(taken)
+		}
+		<-release // 写协程挂在帧 1 上：后续帧不会出队，槽位状态由测试控制
 		return nil
 	}, OutboxOptions{QueueSize: 1})
+	defer func() {
+		close(release)
+		o.Close(context.Background())
+		o.Wait() // 写协程写完在途帧并冲刷队列后退出，不留给下一轮
+	}()
+
+	// 帧 1 先交写协程取走（在途、挂 release 上）⇒ 队列空；写协程是唯一
+	// 消费者且正卡在帧 1 的 write 上，不会再取走后续帧——「队列满」由此
+	// 确定而非依赖调度。旧写法直接连发两帧：写协程抢在第二次 Send 前取走
+	// 帧 1 时第二帧会被收下，-count/-cpu>1 下偶发假红。
+	if !o.Send([]byte("1")) {
+		t.Fatal("Send refused the first frame on an empty queue")
+	}
+	<-taken
 
 	// 队列满的 false：Closed() 必须仍为 false，拒收计 Rejected（#123）。
-	o.Send([]byte("1"))      // 占住队列
-	if o.Send([]byte("2")) { // 队列满 ⇒ false
+	if !o.Send([]byte("2")) { // 占住队列唯一的槽位
+		t.Fatal("Send refused the second frame on an empty queue")
+	}
+	if o.Send([]byte("3")) { // 队列满 ⇒ false
 		t.Fatal("Send on a full queue returned true")
 	}
 	if o.Closed() {
@@ -474,7 +495,7 @@ func TestOutbox_SendFalseClosedVsFull(t *testing.T) {
 
 	// 管道已关的 false：Closed() 必须为 true，且不计 Dropped/Rejected。
 	o.Close(context.Background())
-	if o.Send([]byte("3")) {
+	if o.Send([]byte("4")) {
 		t.Fatal("Send after Close returned true")
 	}
 	if !o.Closed() {
