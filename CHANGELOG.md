@@ -1,5 +1,9 @@
 # Changelog — oekit/network
 
+## [v0.14.2] — 2026-12-05
+
+- perf(nats): jetstream consumer 句柄缓存——建立期防覆盖检查一次化（network#296）：同一 durable consumer 的订阅复用已建句柄，重复建立路径的 O(n) 扫描收敛为一次性检查；随车 dependabot nats.go 升级（#282）。
+
 ## [v0.14.1] — 2026-12-01
 
 - - 2026-12-01 六路审计·通信族条目 1（network#292）：conn.Exponential 翻倍+饱和公式收编 retry.SaturatedBackoff 单源——此前与 retry 各持一份 #102/#283 溢出护栏且判据已实际漂移，收敛后护栏类修复只打单源一处；签名与行为不变（±50% 双向抖动保留本地，重连风暴防护需双向打散）
