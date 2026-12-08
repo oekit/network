@@ -27,7 +27,7 @@ WebSocket 广播。与 [httpx](https://github.com/oekit/httpx) 的区别：这�
 | `peercred` | `github.com/oekit/network/peercred` | unix socket 对端凭据（`SO_PEERCRED` 取 uid）+ 受信判定 |
 | `sshx` | `github.com/oekit/network/sshx` | SSH 客户端原语：两段界限的拨号（连接/握手分开界，另受调用方总预算压住）、私钥加载与密钥类型识别、公钥类型识别、空闲连接保活 |
 | `streamx` | `github.com/oekit/network/streamx` | 流工具（事件、Hub、SSE sink） |
-| `wsutil` | `github.com/oekit/network/wsutil` | WebSocket 推送原语：房间广播器（背压安全，慢连接超时跳过不拖死循环）+ 单连接的有界出站管道 `Outbox`（保证唯一写者、慢消费者不阻塞发送方，满了只报告不处置）。两者都不依赖任何 websocket 库 |
+| `wsutil` | `github.com/oekit/network/wsutil` | WebSocket 推送原语：房间广播器 `Broadcaster`（背压安全，慢连接超时跳过不拖死循环；写失败/跳过/超时三类丢帧均有 Warn 日志与 `Stats()` 累计计数）+ 单连接的有界出站管道 `Outbox`（保证唯一写者、慢消费者不阻塞发送方，满了只报告不处置，带 `Dropped`/`Rejected`/`Written` 计数）。两者都不依赖任何 websocket 库 |
 
 ## 快速使用
 
@@ -37,7 +37,16 @@ import "github.com/oekit/network/wsutil"
 b := wsutil.NewBroadcaster()
 b.Register("room:1", conn)
 b.Broadcast("room:1", []byte("hello")) // 慢消费者超时跳过，不阻塞其他连接
+
+stats := b.Stats() // BroadcasterStats{WriteFailures, Skipped, TimeoutRounds}
 ```
+
+`Broadcaster` 丢帧可观测性契约（对齐同包 `Outbox` 的 `Dropped`/`Rejected`/`Written` 观测纪律）：
+
+- **写失败注销**：单连接写失败触发注销时记 Warn（携带 `room`、conn `%p` 标识与 `err`）并累加 `WriteFailures`；
+- **TryLock 超时跳过**：上一轮写仍在途导致本帧跳过时记 Warn（携带 `room` 与 conn `%p` 标识，便于归因到具体连接）并累加 `Skipped`（跳过不踢出连接，恢复后下轮照常投递）；
+- **waitTimeout 放弃等待**：单轮广播等待超过 `waitTimeout` 放弃慢消费者时记 Warn 并累加 `TimeoutRounds`（每超顶一轮计 1）；
+- **快照读取**：`(*Broadcaster).Stats()` 返回 `BroadcasterStats` 进程生命周期累计快照（只增不减、无重置）；逐条 Warn 日志具采样性，趋势与告警应以计数器非零/增速为准。
 
 ## unix socket 对端身份（peercred）
 
