@@ -10,6 +10,8 @@
 //
 // 已知未桥接:hertz-contrib/streamx(不存在)、kitex-contrib/streamx
 // (也不存在),本包是 ekit 自己的抽象层。
+//
+// 生命周期: Experimental
 package streamx
 
 import (

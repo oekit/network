@@ -1,0 +1,78 @@
+# network API 生命周期清单（根模块，单模块仓）
+#
+# 口径单源见 oekit/matrix-tools/docs/api-lifecycle-guide.md
+# （三档分级、breaking 定义、since 复算公式、嵌套模块边界与 symbols remove 纪律）。
+#
+# 双面设计（口径与 registry / pkg / logx / core / bootstrap 的 api-lifecycle.yaml
+# 同源，但**独立成册**）：本文件既是「声明面」（每个生产包的稳定性分级 + 定级
+# 理由，供消费方与 AI 对齐），也是「可执行面」（由 matrix-tools 的门禁脚本逐条
+# 校验，违反即红）。
+#
+#   1. 清单里登记的每个包，其**包注释标记**必须与本清单的 level 一致——
+#      「文档里写了但代码里没改」的漂移在门禁处变红；
+#   2. 清单必须覆盖**全部生产包**（新增包不登记 = 门禁报「未登记」）；
+#   3. Deprecated 条目必须给 replacement（完整符号路径），且该符号必须真实存在。
+#
+# 为什么清单住本仓、门禁住 matrix-tools：判定逻辑放治理仓（matrix-tools），
+# 本仓只留声明面（清单 + 包注释标记 + docs/api-compat.md），消费方依赖图不受
+# 影响。这与 oekit/oekit 的 BOM 门禁同一套范式：
+# 「判据脚本住在治理仓，本仓只有产物」。
+#
+# 字段口径：
+#   - pkg：包路径（相对模块根；根包写作 "."；嵌套包用 / 分隔）。
+#   - level：三档级别之一，必须与该包 package doc 的「// 生命周期: <级别>」一致。
+#   - since：**当前级别**承诺自哪一版起生效（口径书唯一公式：最后一次已公告
+#     breaking 之后的下一个已发布版本；从未 breaking 的包取首次落地的已发布
+#     版本。复算命令见 docs/api-compat.md）。
+#   - reason：定级理由，每条必填——定级是一份承诺，没有理由的承诺无从复核。
+#
+# 「实测消费方」的口径（可复算，与 registry 接入波同款）：
+#   候选集 = oekit 工作区（矩阵各仓的公共父目录）里除 network 自身外的全部
+#   git 仓，逐仓扫 HEAD 源码里 github.com/oekit/network 及其子包的 import
+#   （生产 import 与 _test.go 分列；oekit/matrix.go 的元数据字符串不算 import；
+#   matrix-tools/scripts/cross_org_consumers.json 登记的跨 org 候选仓亦零命中）
+#   ⇒ **全部 7 个生产包的生产/测试消费方均为 0 仓**。按口径书「生产消费方为
+#   零的包默认标 Experimental」，本仓暂无 Stable 包；有下游接手时按
+#   「消费方计数 + 判据成熟度」两把尺重新定级并更新 since（级别变更 ⇒ since
+#   更新为新级别生效的发布版本）。
+#
+# since 依据（可复算）：本仓主线自 v0.5.0「全新起点」重起（CHANGELOG：历史与
+# 旧版本号已全部清空；v0.1.1 系旁支误贴 tag，不在主线版本线上，network#24），
+# 主线包首现一律按 v0.5.0 起算；此后已公告 breaking 逐包取「最后 breaking 的
+# 下一发布版」。
+
+version: 1
+
+packages:
+  # ── 全部 Experimental（7 个）：工作区与跨 org 实测消费方均为 0，不承诺兼容 ──
+  - pkg: conn
+    level: Experimental
+    since: v0.5.0
+    reason: 连接管理原语（重拨/退避/抖动，v0.14.1 Exponential 收编 retry.SaturatedBackoff 单源、v0.11.4 抖动随机源迁 math/rand/v2，均同签名直替）。实测消费方 0 仓（工作区 22 仓 + 跨 org 候选全扫零 import）。主线上从未有过已公告 breaking：包随 v0.5.0「全新起点」首发，按「从未 breaking 取首次落地的已发布版本」口径 since 记 v0.5.0；消费方为零 ⇒ 定级 Experimental，待有生产下游接手时再评估晋升。
+  - pkg: mq
+    level: Experimental
+    since: v0.14.0
+    reason: 消息队列统一门面（Publisher/Requester + v2 订阅面 SubscriberV2/SubscriptionV2/MessageHandlerV2/Message）。实测消费方 0 仓。已公告 breaking 两次：v0.10.0 MQClient.Close 改 Close(ctx) error（#143）、v0.13.0 删 v1 订阅面 Subscriber/MQClient/MessageHandler/Subscription（#277，0 导入者）；按「最后 breaking v0.13.0 的下一发布版」口径 since 记 v0.14.0。v2 订阅面的后端适配器尚未落地（#251 后续波），接口面仍在长 ⇒ Experimental。
+  - pkg: nats
+    level: Experimental
+    since: v0.7.12
+    reason: NATS 客户端封装（含嵌入式测试服务与 JetStream EnsureStream 声明式装配）。实测消费方 0 仓。已公告 breaking 两次且同版：v0.7.11 Close 改 Close(ctx) error、RequestJSON 的 ctx 移至首参（PR #91，#83/#86/#88）；按「最后 breaking 的下一发布版」口径 since 记 v0.7.12。其后仅 additive/修复（v0.8.0 EnsureStream、v0.14.2 consumer 句柄缓存），消费方为零 ⇒ Experimental。
+  - pkg: peercred
+    level: Experimental
+    since: v0.5.7
+    reason: unix socket 对端凭据身份原语（SO_PEERCRED / PeerTrust，「取不到 ⇒ 不信任」）。实测消费方 0 仓。v0.5.7 首发落地且主线上从未有过已公告 breaking ⇒ since 记 v0.5.7；消费方为零 ⇒ Experimental。
+  - pkg: sshx
+    level: Experimental
+    since: v0.6.0
+    reason: SSH 客户端原语（两段界限拨号 Dial/DialWithPolicy、凭据 LoadSigner/DetectKeyType、保活 StartKeepAlive）。实测消费方 0 仓。v0.6.0 首发落地且从未标过 BREAKING（v0.10.1 ParseSinglePublicKey 收紧已明示「不标 BREAKING：签名与既有合法输入行为不变，按既有契约收敛」）⇒ since 记 v0.6.0；消费方为零 ⇒ Experimental。
+  - pkg: streamx
+    level: Experimental
+    since: v0.11.1
+    reason: 跨 SSE / WebSocket / Chunked 的流式事件抽象（Event/Source/Sink/Hub）。实测消费方 0 仓。已公告 breaking 一次：v0.11.0 删 ErrStreamExhausted 别名（#104，Source 契约口径唯一：耗尽即 io.EOF）；按「最后 breaking 的下一发布版」口径 since 记 v0.11.1。v0.11.1 补 Sequence 实现属 additive；消费方为零 ⇒ Experimental。
+  - pkg: wsutil
+    level: Experimental
+    since: v0.14.1
+    reason: WebSocket 基础设施（Broadcaster 房间广播 + Outbox 有界出站管道，零 websocket 库依赖）。实测消费方 0 仓（v0.14.0 的 breaking 公告已自证「全矩阵无跨仓消费方，wsutil 仅 network 仓内使用」）。已公告 breaking 一次：v0.14.0 Broadcaster.Close/Outbox.Close 对齐 Close(ctx) error + sync.Once 仓规（oekit#262 台账项）；按「最后 breaking 的下一发布版」口径 since 记 v0.14.1（v0.15.0 Stats() 为 additive）。消费方为零 ⇒ Experimental。
+
+# 本波无 Deprecated 包，也无已标 // Deprecated: 的导出符号——symbols 段留空。
+symbols:

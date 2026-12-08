@@ -28,4 +28,6 @@
 //
 // 与 x/crypto/ssh 的关系是叠加不是替代：拨号与凭据用本包，会话与通道
 // 仍然用 x/crypto/ssh。
+//
+// 生命周期: Experimental
 package sshx

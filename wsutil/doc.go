@@ -32,4 +32,6 @@
 //	defer ob.Close(context.Background())
 //
 //	ob.Send(frame) // 永不阻塞；队列满了返回 false，处置由调用方决定
+//
+// 生命周期: Experimental
 package wsutil
