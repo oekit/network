@@ -3,6 +3,7 @@ package wsutil
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -78,6 +79,15 @@ type Broadcaster struct {
 	// 回收条目——否则映射持强引用把已断开的 Conn 连同读写缓冲一起钉死，
 	// 轮换型推送服务内存无上界。安全回收协议见 connWriteEntry。
 	writeMu map[Conn]*connWriteEntry // 受 b.mu 保护
+
+	// 丢帧可观测性计数器（#326）：与同包 Outbox 的 dropped/rejected/written
+	// 同一纪律——丢帧事件必须有累计口径、非零可告警。三个计数器各自在对应
+	// 分支原子递增，读取走 Stats()（快照）。进程生命周期口径：只增不减、
+	// 无重置；逐条日志是采样性的（高频房间会刷屏/被限流吞），趋势与告警
+	// 以计数器为准。
+	writeFailures atomic.Int64 // 写失败注销（该帧丢失 + 连接被清理）
+	skipped       atomic.Int64 // TryLock 跳过（上一轮写仍在途，本帧确定丢失）
+	timeoutRounds atomic.Int64 // 单轮广播等待超时、放弃等待慢消费者
 }
 
 // connWriteEntry 是一个 Conn 的串行写锁条目（#87）。
@@ -208,8 +218,12 @@ func (b *Broadcaster) handleBroadcast(msg *broadcastMessage) {
 			entry := b.connWriteLock(conn)
 			defer b.releaseWriteLock(conn, entry)
 			if !entry.mu.TryLock() {
+				// 跳过也是丢帧（#326）：该连接本帧确定丢失（后续轮不补发）。
+				// 累计计数供「某房间跳过 N 帧」的趋势/告警取数；日志补 conn
+				// 稳定标识（指针地址），此前只有 room 无法归因到具体连接。
+				b.skipped.Add(1)
 				wsLog.Warn("broadcast write skipped: previous write still in flight",
-					"room", msg.room)
+					"room", msg.room, "conn", fmt.Sprintf("%p", conn))
 				return
 			}
 			defer entry.mu.Unlock()
@@ -217,6 +231,13 @@ func (b *Broadcaster) handleBroadcast(msg *broadcastMessage) {
 			// 若实现为 no-op,上方 TryLock 串行化兜底,不会并发写坏帧)
 			_ = conn.SetWriteDeadline(time.Now().Add(writeTimeout))
 			if err := conn.WriteMessage(TextMessage, msg.message); err != nil {
+				// 写失败可观测（#326）：写失败即丢帧 + 注销，此前零日志零
+				// 计数——这是最高频的丢帧来源（对端断开/TCP 背压超时），却
+				// 无法与「客户端自己断了」区分、算不出写失败率。与 Outbox
+				// 的 Dropped 同一纪律：非零可告警。
+				b.writeFailures.Add(1)
+				wsLog.Warn("broadcast write failed; conn unregistered",
+					"room", msg.room, "conn", fmt.Sprintf("%p", conn), logx.ErrKey, err)
 				b.handleUnregister(&registration{room: msg.room, conn: conn})
 			}
 		})
@@ -244,6 +265,10 @@ func (b *Broadcaster) handleBroadcast(msg *broadcastMessage) {
 	select {
 	case <-done:
 	case <-timer.C:
+		// 等待放弃同样可观测（#326）：本轮慢消费者的帧未确认写出。超时
+		// 轮次是背压趋势的取数口径——与逐条日志互补（高频房间的 Warn 可
+		// 被刷屏/限流吞，计数器不会）。
+		b.timeoutRounds.Add(1)
 		wsLog.Warn("broadcast wait timeout; slow consumers dropped for this round",
 			"room", msg.room, "conns", len(connections), "timeout", b.waitTimeout)
 	}
@@ -372,6 +397,46 @@ func (b *Broadcaster) GetRooms() []string {
 		rooms = append(rooms, room)
 	}
 	return rooms
+}
+
+// BroadcasterStats 是 Broadcaster 丢帧可观测性的计数快照（#326）。
+//
+// 与同包 Outbox 的 Dropped/Rejected/Written 同一纪律：丢帧事件必须有累计
+// 口径、非零可告警。广播没有「Send(true) − Written ≡ Dropped」的单队列
+// 闭合语义，故不求恒等式，只求三类丢帧事件各自可从 metrics/log 取数：
+//
+//   - WriteFailures 非零 ⇒ 有连接写失败被注销（对端断开/TCP 背压超时）——
+//     写失败率是「服务端踢人」与「客户端自己断开」的区分依据，也是对端
+//     异常/网络劣化的早期信号；
+//   - Skipped 非零 ⇒ 有连接上一轮写仍在途、本帧确定丢失（慢消费者）；
+//   - TimeoutRounds 非零 ⇒ 有房间单轮广播等待超时、整轮放弃等待。
+//
+// 三者均为进程生命周期累计值（只增不减、无重置）。逐条 Warn 日志是采样
+// 性的（高频房间会刷屏或被限流吞），趋势与告警以计数器为准。
+type BroadcasterStats struct {
+	// WriteFailures 是广播写失败（该帧丢失、连接被注销清理）的累计次数。
+	WriteFailures int64
+	// Skipped 是串行写锁 TryLock 跳过（上一轮写仍在途，该连接该帧确定
+	// 丢失）的累计次数。跳过≠踢出：连接保留在房间里，写恢复后下一轮
+	// 照常投递。
+	Skipped int64
+	// TimeoutRounds 是单轮广播等待所有写完成超时、放弃等待的累计轮次。
+	// 每次触顶计 1，无论该轮涉及多少连接（连接维度看 Skipped 与日志的
+	// conns 字段）。
+	TimeoutRounds int64
+}
+
+// Stats 返回丢帧可观测性计数快照（#326）。
+//
+// 纯增量读取接口（零 breaking）：三个计数各自原子读取、逐字段精确；合成
+// 的快照非同一瞬间的事务性一致（读期间计数可并发递增）——监控取数场景
+// 下逐字段的最终一致已足够。
+func (b *Broadcaster) Stats() BroadcasterStats {
+	return BroadcasterStats{
+		WriteFailures: b.writeFailures.Load(),
+		Skipped:       b.skipped.Load(),
+		TimeoutRounds: b.timeoutRounds.Load(),
+	}
 }
 
 // Close 关闭广播器，断开所有连接。
