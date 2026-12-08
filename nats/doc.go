@@ -32,4 +32,6 @@
 //
 //	// Request/Reply
 //	resp, err := client.Request(ctx, "user.get", []byte(`{"id":1}`), 5*time.Second)
+//
+// 生命周期: Experimental
 package nats

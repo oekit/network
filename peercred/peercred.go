@@ -26,6 +26,8 @@
 //
 // socket 文件权限在部分平台/ACL 环境下**不是**可靠边界 ⇒ 身份类断言一律按对端凭据
 // 判定。本包与「把 socket 权限收紧（0660 + 专属组）」是**互补**关系，不是替代。
+//
+// 生命周期: Experimental
 package peercred
 
 import (

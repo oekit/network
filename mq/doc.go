@@ -18,4 +18,6 @@
 //   - v2 订阅面的 NATS/JetStream 适配器尚未提供（#251 后续波）：接口先行，
 //     适配器落地前接入方可按 [SubscriberV2] 自行桥接，门面不再需要为
 //     ack/重投绕过。
+//
+// 生命周期: Experimental
 package mq
