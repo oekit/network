@@ -1,5 +1,9 @@
 # Changelog — oekit/network
 
+## [v0.15.0] — 2026-12-08
+
+- feat(wsutil): Broadcaster 写失败补 Warn 与 WriteFailures 计数、超时跳过补 conn 身份与 Skipped/TimeoutRounds 累计口径，新增 Stats()（#326）; test(wsutil): 队列满断言改用取帧握手消除调度竞态（#319）
+
 ## [v0.14.2] — 2026-12-05
 
 - perf(nats): jetstream consumer 句柄缓存——建立期防覆盖检查一次化（network#296）：同一 durable consumer 的订阅复用已建句柄，重复建立路径的 O(n) 扫描收敛为一次性检查；随车 dependabot nats.go 升级（#282）。
