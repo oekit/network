@@ -8,7 +8,7 @@ require (
 	github.com/oekit/concurrency v0.45.0
 	github.com/oekit/logx v0.15.1
 	github.com/oekit/pkg v0.76.0
-	github.com/oekit/tracing v0.6.1
+	github.com/oekit/tracing v0.7.0
 	golang.org/x/crypto v0.60.0
 )
 
