@@ -220,3 +220,42 @@ func TestBroadcaster_WaitTimeoutCountedAndLogged(t *testing.T) {
 		return fast.writtenCount() == 2
 	})
 }
+
+// panickingConn WriteMessage 必 panic 的连接实现：审计 P3-2 的复现载体
+// （Conn 是外部实现，写实现可能带 panic 缺陷）。
+type panickingConn struct {
+	mockConn
+}
+
+func (p *panickingConn) WriteMessage(_ int, _ []byte) error {
+	panic("boom: broken conn impl")
+}
+
+// TestBroadcaster_WritePanicCountedAndUnregistered 回归（#326 审计 P3-2 收口）：
+// WriteMessage panic 若裸抛会被 async.GoSafe recover——进程存活但 conn 留房
+// （每轮广播再 panic）、丢帧零计数不注销。修复后 panic 就地转错误、走与写
+// 失败同一出口：WriteFailures 计数 + Warn + 注销，坏连接被摘除。
+func TestBroadcaster_WritePanicCountedAndUnregistered(t *testing.T) {
+	h := captureLogs(t)
+	b := NewBroadcaster()
+	defer b.Close(context.Background())
+
+	conn := &panickingConn{}
+	b.Register("room:panic", conn)
+	waitFor(t, "conn registered", func() bool {
+		return b.GetRoomCount("room:panic") == 1
+	})
+
+	b.Broadcast("room:panic", []byte("m"))
+
+	// 与写失败分支同一出口的三件套：计数、日志（err 含 panic 转写）、注销。
+	waitFor(t, "write panic counted, logged, and conn unregistered", func() bool {
+		return b.Stats().WriteFailures == 1 &&
+			b.GetRoomCount("room:panic") == 0 &&
+			h.hasRecord("broadcast write failed; conn unregistered", map[string]string{
+				"room": "room:panic",
+				"conn": fmt.Sprintf("%p", conn),
+				"err":  "write panicked: boom: broken conn impl",
+			})
+	})
+}
