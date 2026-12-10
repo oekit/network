@@ -25,7 +25,7 @@ func (f *fakeSink) Emit(_ context.Context, ev Event) error {
 	f.events = append(f.events, ev)
 	return nil
 }
-func (f *fakeSink) Close() error { f.closed = true; return nil }
+func (f *fakeSink) Close(_ context.Context) error { f.closed = true; return nil }
 
 // fakeSource 是测试用 Source,逐个返回给定 events,然后返回 io.EOF。
 type fakeSource struct {
@@ -47,7 +47,7 @@ func (f *fakeSource) Next(_ context.Context) (Event, error) {
 	f.idx++
 	return ev, nil
 }
-func (f *fakeSource) Close() error { f.closed = true; return nil }
+func (f *fakeSource) Close(_ context.Context) error { f.closed = true; return nil }
 
 // TestSliceSource_OrderAndIDs 验证 SliceSource 按顺序返回 + 缺省 ID 自动生成。
 func TestSliceSource_OrderAndIDs(t *testing.T) {
@@ -56,7 +56,7 @@ func TestSliceSource_OrderAndIDs(t *testing.T) {
 		{Type: "message", Data: "second"},
 		{Type: "ping", Data: nil},
 	})
-	defer src.Close()
+	defer src.Close(context.Background())
 
 	ctx := context.Background()
 	ev1, err := src.Next(ctx)
@@ -85,7 +85,7 @@ func TestSliceSource_PreservesExplicitID(t *testing.T) {
 	src := NewSliceSource([]Event{
 		{ID: "custom-1", Data: "x"},
 	})
-	defer src.Close()
+	defer src.Close(context.Background())
 	ev, _ := src.Next(context.Background())
 	if ev.ID != "custom-1" {
 		t.Errorf("ev.ID = %q, want custom-1", ev.ID)
@@ -101,7 +101,7 @@ func TestSliceSource_FillsSequenceContinuous(t *testing.T) {
 		{ID: "custom-2", Data: "b"},  // 显式 ID → Sequence 2（占号）
 		{Type: "message", Data: "c"}, // 无 ID → seq-3, Sequence 3
 	})
-	defer src.Close()
+	defer src.Close(context.Background())
 
 	ctx := context.Background()
 	ev1, err := src.Next(ctx)
@@ -154,7 +154,7 @@ func TestHub_FillsAndPreservesSequence(t *testing.T) {
 // TestSliceSource_ContextCancel 验证 ctx 取消时 Next 返回 ctx.Err()。
 func TestSliceSource_ContextCancel(t *testing.T) {
 	src := NewSliceSource([]Event{{Data: "a"}, {Data: "b"}})
-	defer src.Close()
+	defer src.Close(context.Background())
 	ctx, cancel := context.WithCancel(context.Background())
 	cancel()
 	_, err := src.Next(ctx)
@@ -182,7 +182,7 @@ func (b *blockingSource) Next(ctx context.Context) (Event, error) {
 		return Event{}, ctx.Err()
 	}
 }
-func (b *blockingSource) Close() error { return nil }
+func (b *blockingSource) Close(_ context.Context) error { return nil }
 
 // chanSink 把每个收到的事件送入 channel，测试侧用同步收代替轮询断言。
 type chanSink struct {
@@ -193,7 +193,7 @@ func (s *chanSink) Emit(_ context.Context, ev Event) error {
 	s.events <- ev
 	return nil
 }
-func (s *chanSink) Close() error { return nil }
+func (s *chanSink) Close(_ context.Context) error { return nil }
 
 // TestHub_LongLivedSourceDoesNotStarveOthers 回归（#82 #85）：长驻源挂第 0 位、
 // Next 阻塞等事件时，后续源的事件必须照常扇出。顺序读（以及只解决「Next
@@ -207,7 +207,7 @@ func TestHub_LongLivedSourceDoesNotStarveOthers(t *testing.T) {
 	h.AttachSource(live)
 	h.AttachSource(finite)
 	h.AttachSink(sink)
-	defer h.Close()
+	defer h.Close(context.Background())
 
 	ctx, cancel := context.WithCancel(context.Background())
 	runErr := make(chan error, 1)
@@ -247,7 +247,7 @@ func TestHub_ConcurrentSourcesFanout(t *testing.T) {
 	h.AttachSource(a)
 	h.AttachSource(b)
 	h.AttachSink(sink)
-	defer h.Close()
+	defer h.Close(context.Background())
 
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
@@ -289,7 +289,7 @@ func TestHub_Fanout(t *testing.T) {
 	h.AttachSource(src)
 	h.AttachSink(sink1)
 	h.AttachSink(sink2)
-	defer h.Close()
+	defer h.Close(context.Background())
 
 	ctx, cancel := context.WithTimeout(context.Background(), time.Second)
 	defer cancel()
@@ -317,7 +317,7 @@ func TestHub_OneSinkFailureDoesNotBlockOthers(t *testing.T) {
 	h.AttachSource(src)
 	h.AttachSink(failSink)
 	h.AttachSink(okSink)
-	defer h.Close()
+	defer h.Close(context.Background())
 	if err := h.Run(context.Background()); err != nil {
 		t.Fatalf("Run: %v", err)
 	}
@@ -330,7 +330,7 @@ func TestHub_OneSinkFailureDoesNotBlockOthers(t *testing.T) {
 func TestHub_EmptyReturnsNil(t *testing.T) {
 	h := NewHub()
 	h.AttachSink(&fakeSink{})
-	defer h.Close()
+	defer h.Close(context.Background())
 	if err := h.Run(context.Background()); err != nil {
 		t.Errorf("Run on empty hub: err = %v, want nil", err)
 	}
@@ -339,7 +339,7 @@ func TestHub_EmptyReturnsNil(t *testing.T) {
 // TestHub_AttachAfterClose 验证 Close 之后 Attach 返回 false。
 func TestHub_AttachAfterClose(t *testing.T) {
 	h := NewHub()
-	h.Close()
+	h.Close(context.Background())
 	if h.AttachSource(&fakeSource{}) {
 		t.Error("AttachSource after Close should return false")
 	}
@@ -355,7 +355,7 @@ func TestHub_ContextCancel(t *testing.T) {
 	h := NewHub()
 	h.AttachSource(src)
 	h.AttachSink(sink)
-	defer h.Close()
+	defer h.Close(context.Background())
 	ctx, cancel := context.WithCancel(context.Background())
 	cancel()
 	if err := h.Run(ctx); !errors.Is(err, context.Canceled) {
@@ -372,7 +372,7 @@ func TestSSESink_EmitBytesAndData(t *testing.T) {
 		func() error { return nil },
 		func() error { closeCalls++; return nil },
 	)
-	defer sink.Close()
+	defer sink.Close(context.Background())
 
 	if err := sink.Emit(context.Background(), Event{Type: "t", Data: "hello"}); err != nil {
 		t.Fatalf("Emit string: %v", err)
@@ -397,7 +397,7 @@ func TestSSESink_EmitAfterClose(t *testing.T) {
 		func() error { return nil },
 		func() error { return nil },
 	)
-	sink.Close()
+	sink.Close(context.Background())
 	err := sink.Emit(context.Background(), Event{Data: "x"})
 	if !errors.Is(err, ErrSinkClosed) {
 		t.Errorf("err = %v, want ErrSinkClosed", err)
@@ -453,7 +453,7 @@ func TestSequenceToID(t *testing.T) {
 // 既有 `errors.Is(err, io.EOF)` 调用方不受影响。
 func TestSliceSource_ExhaustedIsIOEOF(t *testing.T) {
 	src := NewSliceSource([]Event{{Data: "only"}})
-	defer src.Close()
+	defer src.Close(context.Background())
 
 	ctx := context.Background()
 	if _, err := src.Next(ctx); err != nil {
@@ -471,11 +471,11 @@ func TestSliceSource_ExhaustedIsIOEOF(t *testing.T) {
 // 与「源坏了」,源关闭抛 Sink 的错误会被 Hub 判成源故障。
 func TestSliceSource_ClosedReturnsErrSourceClosed(t *testing.T) {
 	src := NewSliceSource([]Event{{Data: "a"}})
-	if err := src.Close(); err != nil {
+	if err := src.Close(context.Background()); err != nil {
 		t.Fatalf("Close: %v", err)
 	}
 	// 关闭幂等：重复 Close 不 panic、返回 nil。
-	if err := src.Close(); err != nil {
+	if err := src.Close(context.Background()); err != nil {
 		t.Errorf("second Close = %v, want nil (Close must be idempotent)", err)
 	}
 
@@ -517,7 +517,7 @@ func TestHub_SliceSourceCloseIsNormalEnding(t *testing.T) {
 	case <-time.After(2 * time.Second):
 		t.Fatal("first event never arrived")
 	}
-	_ = src.Close()
+	_ = src.Close(context.Background())
 
 	select {
 	case err := <-runErr:

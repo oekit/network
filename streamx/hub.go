@@ -161,8 +161,10 @@ func (h *Hub) Run(ctx context.Context) error {
 }
 
 // Close 关闭 hub,后续 Attach 返回 false。已注册的 Source/Sink 由
-// 业务自行 Close;Hub 不主动关它们(避免重复关闭)。
-func (h *Hub) Close() error {
+// 业务自行 Close;Hub 不主动关它们(避免重复关闭)。ctx 为矩阵 Close(ctx)
+// 统一签名的断面——本实现置位即返回,无等待面。
+func (h *Hub) Close(ctx context.Context) error {
+	_ = ctx
 	h.mu.Lock()
 	defer h.mu.Unlock()
 	if h.closed {

@@ -17,7 +17,7 @@ type SSEStreamOp interface {
 	Send(eventType string, data any) error
 	SendRaw(id, eventType string, data []byte) error
 	KeepAlive() error
-	Close() error
+	Close(ctx context.Context) error
 }
 
 // SSESink 把 Event 推到一个已打开的 hertz SSE 连接(由 hertz/sse.Stream
@@ -97,7 +97,7 @@ type sseFuncAdapter struct {
 func (a sseFuncAdapter) Send(t string, d any) error           { return a.send(t, d) }
 func (a sseFuncAdapter) SendRaw(id, t string, d []byte) error { return a.sendRaw(id, t, d) }
 func (a sseFuncAdapter) KeepAlive() error                     { return a.keep() }
-func (a sseFuncAdapter) Close() error                         { return a.close() }
+func (a sseFuncAdapter) Close(ctx context.Context) error      { _ = ctx; return a.close() }
 
 // Emit 实现 Sink。
 //
@@ -145,13 +145,14 @@ func (s *SSESink) Emit(_ context.Context, ev Event) error {
 // 并发形态下（handler defer Close 与 Hub goroutine Emit 并发，见类型
 // 文档）同样成立。代价是慢消费者的在途写会推迟 Close 返回（背压限制
 // 同型）。
-func (s *SSESink) Close() error {
+func (s *SSESink) Close(ctx context.Context) error {
+	_ = ctx // 在途写等待是写锁互斥（非 ctx 感知），语义与旧版一致；断面为后续预算化预留
 	var closeErr error
 	s.closeOnce.Do(func() {
 		s.mu.Lock()
 		defer s.mu.Unlock()
 		s.closed.Store(true)
-		closeErr = s.stream.Close()
+		closeErr = s.stream.Close(ctx)
 	})
 	return closeErr
 }
