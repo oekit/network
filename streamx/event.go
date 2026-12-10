@@ -146,8 +146,7 @@ func (s *SliceSource) Next(ctx context.Context) (Event, error) {
 //
 // 幂等:重复 Close 只关一次通道,返回 nil。关闭是即时通道 close,
 // ctx 当前无等待面可中断(接口注释的预算断面在此实现上恒空转)。
-func (s *SliceSource) Close(ctx context.Context) error {
-	_ = ctx // 即时关闭,无预算面
+func (s *SliceSource) Close(_ context.Context) error {
 	s.once.Do(func() { close(s.close) })
 	return nil
 }
