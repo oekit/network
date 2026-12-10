@@ -230,7 +230,19 @@ func (b *Broadcaster) handleBroadcast(msg *broadcastMessage) {
 			// 设置写超时，防止慢消费者阻塞(Conn 契约要求实现且必须生效;
 			// 若实现为 no-op,上方 TryLock 串行化兜底,不会并发写坏帧)
 			_ = conn.SetWriteDeadline(time.Now().Add(writeTimeout))
-			if err := conn.WriteMessage(TextMessage, msg.message); err != nil {
+			// 写实现 panic 就地转错误（审计 P3-2 收口）：Conn 是外部实现，
+			// WriteMessage panic 若裸抛会被 async.GoSafe recover——进程存活
+			// 但 conn 留在房间（每轮广播再 panic）、丢帧零计数不注销。转成
+			// 错误后走与写失败同一出口：计数 + Warn + 注销，坏连接被摘除。
+			err := func() (err error) {
+				defer func() {
+					if r := recover(); r != nil {
+						err = fmt.Errorf("write panicked: %v", r)
+					}
+				}()
+				return conn.WriteMessage(TextMessage, msg.message)
+			}()
+			if err != nil {
 				// 写失败可观测（#326）：写失败即丢帧 + 注销，此前零日志零
 				// 计数——这是最高频的丢帧来源（对端断开/TCP 背压超时），却
 				// 无法与「客户端自己断了」区分、算不出写失败率。与 Outbox
