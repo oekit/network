@@ -155,8 +155,8 @@ func TestSSESink_CloseDoesNotInterleaveWithInFlightEmit(t *testing.T) {
 	var closeErr error
 	go func() {
 		defer close(closeDone)
-		close(closeCalling)     // 标记「即将 Close」；不等它返回——修复后 Close
-		closeErr = sink.Close() // 会等在途 Emit（写锁），返回被推迟属预期语义
+		close(closeCalling)                         // 标记「即将 Close」；不等它返回——修复后 Close
+		closeErr = sink.Close(context.Background()) // 会等在途 Emit（写锁），返回被推迟属预期语义
 	}()
 	<-closeCalling
 
@@ -188,7 +188,7 @@ func TestSSESink_CloseDoesNotInterleaveWithInFlightEmit(t *testing.T) {
 	if err := sink.Emit(context.Background(), Event{Type: "after"}); !errors.Is(err, ErrSinkClosed) {
 		t.Fatalf("post-close Emit err = %v, want ErrSinkClosed", err)
 	}
-	if err := sink.Close(); err != nil {
+	if err := sink.Close(context.Background()); err != nil {
 		t.Fatalf("second Close: %v", err)
 	}
 	if got := log.count("close"); got != 1 {

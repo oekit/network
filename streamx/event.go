@@ -65,7 +65,11 @@ type Source interface {
 	// Next 拉下一个事件;io.EOF 表示源耗尽。
 	Next(ctx context.Context) (Event, error)
 	// Close 释放源资源(Source 决定何时关)。
-	Close() error
+	//
+	// Close(ctx) error 是矩阵硬规则「组件 Close 统一签名」的接口形态
+	// (2026-12-10 第五波 BREAKING,0.x 允许):ctx 为关闭预算断面,
+	// 即时关闭的实现可忽略(SliceSource 口径,方法注释声明)。
+	Close(ctx context.Context) error
 }
 
 // Sink 是流式输出目标抽象(推模式)。Emit 把事件写到具体协议端
@@ -79,7 +83,12 @@ type Sink interface {
 	// 实现须保证「关闭检查 + 写入」原子(#144):Close 与 Emit 并发交错
 	// 时不得把事件写进已关底层流,交错后的 Emit 必须返回 ErrSinkClosed
 	// 而非底层流错误——同构修法见 SSESink 与 wsutil.Outbox(#117)。
-	Close() error
+	//
+	// Close(ctx) error 是矩阵硬规则「组件 Close 统一签名」的接口形态
+	// (2026-12-10 第五波 BREAKING,0.x 允许):ctx 为关闭预算断面,
+	// 当前实现族无 ctx 可中断的等待面(SSESink 的在途写等待是写锁
+	// 互斥,非 ctx 感知——语义与旧版一致),断面为后续预算化预留。
+	Close(ctx context.Context) error
 }
 
 // SliceSource 把内存切片包装成 Source,适合测试和简单 case。
@@ -135,8 +144,10 @@ func (s *SliceSource) Next(ctx context.Context) (Event, error) {
 
 // Close 实现 Source。
 //
-// 幂等:重复 Close 只关一次通道,返回 nil。
-func (s *SliceSource) Close() error {
+// 幂等:重复 Close 只关一次通道,返回 nil。关闭是即时通道 close,
+// ctx 当前无等待面可中断(接口注释的预算断面在此实现上恒空转)。
+func (s *SliceSource) Close(ctx context.Context) error {
+	_ = ctx // 即时关闭,无预算面
 	s.once.Do(func() { close(s.close) })
 	return nil
 }
