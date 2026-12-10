@@ -82,22 +82,36 @@ func NewSSESinkFromFuncs(
 	close func() error,
 ) *SSESink {
 	return &SSESink{
-		stream: sseFuncAdapter{send: send, sendRaw: sendRaw, keep: keepAlive, close: close},
+		stream: &sseFuncAdapter{send: send, sendRaw: sendRaw, keep: keepAlive, close: close},
 	}
 }
 
 // sseFuncAdapter 把 4 个 func 适配成 SSEStreamOp interface。
+//
+// 指针接收者 + closeOnce：Close 是幂等关停面（矩阵硬规则 R1），sync.Once
+// 字段要求本体不可被按值复制——构造点一律取 &sseFuncAdapter{...}。
 type sseFuncAdapter struct {
 	send    func(string, any) error
 	sendRaw func(string, string, []byte) error
 	keep    func() error
 	close   func() error
+	// closeOnce 保证注入的 close 只执行一次、重复 Close 返回 nil——与
+	// SSESink.Close 同口径（首个调用返回关闭结果，后续返回 nil）。
+	closeOnce sync.Once
 }
 
-func (a sseFuncAdapter) Send(t string, d any) error           { return a.send(t, d) }
-func (a sseFuncAdapter) SendRaw(id, t string, d []byte) error { return a.sendRaw(id, t, d) }
-func (a sseFuncAdapter) KeepAlive() error                     { return a.keep() }
-func (a sseFuncAdapter) Close(ctx context.Context) error      { _ = ctx; return a.close() }
+func (a *sseFuncAdapter) Send(t string, d any) error           { return a.send(t, d) }
+func (a *sseFuncAdapter) SendRaw(id, t string, d []byte) error { return a.sendRaw(id, t, d) }
+func (a *sseFuncAdapter) KeepAlive() error                     { return a.keep() }
+
+// Close 实现 SSEStreamOp：仅首个调用执行注入的 close 并返回其结果，后续
+// 调用返回 nil。ctx 为矩阵 Close(ctx) 统一签名断面——注入的 close 是
+// func() error 形态（非 ctx 感知），无预算面可转发，与旧版语义一致。
+func (a *sseFuncAdapter) Close(ctx context.Context) error {
+	var err error
+	a.closeOnce.Do(func() { err = a.close() })
+	return err
+}
 
 // Emit 实现 Sink。
 //
@@ -145,8 +159,8 @@ func (s *SSESink) Emit(_ context.Context, ev Event) error {
 // 并发形态下（handler defer Close 与 Hub goroutine Emit 并发，见类型
 // 文档）同样成立。代价是慢消费者的在途写会推迟 Close 返回（背压限制
 // 同型）。
+// ctx 断面：在途写等待是写锁互斥（非 ctx 感知），断面为后续预算化预留。
 func (s *SSESink) Close(ctx context.Context) error {
-	_ = ctx // 在途写等待是写锁互斥（非 ctx 感知），语义与旧版一致；断面为后续预算化预留
 	var closeErr error
 	s.closeOnce.Do(func() {
 		s.mu.Lock()

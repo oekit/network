@@ -30,6 +30,10 @@ type Hub struct {
 	sources []Source
 	sinks   []Sink
 	closed  bool
+	// closeOnce 让 Close 的置位只执行一次（矩阵硬规则 R1「Close(ctx) error
+	// + sync.Once 幂等」）——closed 的读写仍由 mu 保护，Once 只钉「置位
+	// 动作单次发生」。
+	closeOnce sync.Once
 	// seq 给扇出时未带序号的事件补号(#221)。atomic 而非裸字段:补号发生在
 	// Run 的串行扇出循环,但 Hub 可被多次 Run,序号必须跨 Run 单调不重复。
 	seq atomic.Uint64
@@ -163,13 +167,11 @@ func (h *Hub) Run(ctx context.Context) error {
 // Close 关闭 hub,后续 Attach 返回 false。已注册的 Source/Sink 由
 // 业务自行 Close;Hub 不主动关它们(避免重复关闭)。ctx 为矩阵 Close(ctx)
 // 统一签名的断面——本实现置位即返回,无等待面。
-func (h *Hub) Close(ctx context.Context) error {
-	_ = ctx
-	h.mu.Lock()
-	defer h.mu.Unlock()
-	if h.closed {
-		return nil
-	}
-	h.closed = true
+func (h *Hub) Close(_ context.Context) error {
+	h.closeOnce.Do(func() {
+		h.mu.Lock()
+		defer h.mu.Unlock()
+		h.closed = true
+	})
 	return nil
 }
