@@ -1,5 +1,9 @@
 # Changelog — oekit/network
 
+## [v0.16.0] — 2026-12-10
+
+- **BREAKING**: streamx Source/Sink 接口 Close 迁移 Close(ctx) error（滚动升级需同步调用方）; feat(api-lifecycle): 接入 API 生命周期清单与门禁（--check-compat-doc）（#333）; fix(wsutil): 广播写 panic 就地转错误走失败出口——计数+Warn+注销（审计 P3-2 收口，#338）; docs(wsutil): #326 丢帧可观测性契约入 README（#332）; build(deps): x/crypto 升级收编（#334）
+
 ## [v0.15.0] — 2026-12-08
 
 - feat(wsutil): Broadcaster 写失败补 Warn 与 WriteFailures 计数、超时跳过补 conn 身份与 Skipped/TimeoutRounds 累计口径，新增 Stats()（#326）; test(wsutil): 队列满断言改用取帧握手消除调度竞态（#319）
