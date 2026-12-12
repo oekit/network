@@ -5,9 +5,9 @@ go 1.26.0
 require (
 	github.com/nats-io/nats-server/v2 v2.15.3
 	github.com/nats-io/nats.go v1.56.0
-	github.com/oekit/concurrency v0.49.0
+	github.com/oekit/concurrency v0.50.0
 	github.com/oekit/logx v0.15.1
-	github.com/oekit/pkg v0.81.0
+	github.com/oekit/pkg v0.82.0
 	github.com/oekit/tracing v0.7.0
 	golang.org/x/crypto v0.60.0
 )
