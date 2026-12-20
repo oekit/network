@@ -2,8 +2,11 @@ package conn
 
 import (
 	"errors"
+	"fmt"
 	"math"
 	"net"
+	"os"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -22,9 +25,20 @@ func (m *mockConn) SetDeadline(t time.Time) error      { return nil }
 func (m *mockConn) SetReadDeadline(t time.Time) error  { return nil }
 func (m *mockConn) SetWriteDeadline(t time.Time) error { return nil }
 
+// mustManager 是测试装配 helper（#371）：NewManager 改 (T, error) 后，
+// 非 nil dialer 的 error 实际不可达——失败即 Fatal。
+func mustManager(t *testing.T, d Dialer, network, address string, after AfterFunc, opts ...ManagerOption) *Manager {
+	t.Helper()
+	m, err := NewManager(d, network, address, after, opts...)
+	if err != nil {
+		t.Fatalf("NewManager: %v", err)
+	}
+	return m
+}
+
 func TestManager_Take(t *testing.T) {
 	conn := &mockConn{}
-	m := NewManager(
+	m := mustManager(t,
 		func(network, address string) (net.Conn, error) { return conn, nil },
 		"tcp", "localhost:8080",
 		func(d time.Duration) <-chan time.Time { return nil },
@@ -38,7 +52,7 @@ func TestManager_Take(t *testing.T) {
 
 func TestManager_Put_NilIsNoop(t *testing.T) {
 	conn := &mockConn{}
-	m := NewManager(
+	m := mustManager(t,
 		func(network, address string) (net.Conn, error) { return conn, nil },
 		"tcp", "localhost:8080",
 		func(d time.Duration) <-chan time.Time { return nil },
@@ -55,7 +69,7 @@ func TestManager_Put_NilIsNoop(t *testing.T) {
 
 func TestManager_Put_ErrorTriggersReconnect(t *testing.T) {
 	callCount := 0
-	m := NewManager(
+	m := mustManager(t,
 		func(network, address string) (net.Conn, error) {
 			callCount++
 			return &mockConn{}, nil
@@ -87,7 +101,7 @@ func TestManager_Put_ErrorTriggersReconnect(t *testing.T) {
 
 func TestManager_Write(t *testing.T) {
 	conn := &mockConn{}
-	m := NewManager(
+	m := mustManager(t,
 		func(network, address string) (net.Conn, error) { return conn, nil },
 		"tcp", "localhost:8080",
 		func(d time.Duration) <-chan time.Time { return nil },
@@ -120,7 +134,7 @@ func TestExponential(t *testing.T) {
 func TestManager_InitialDialFailure_Retries(t *testing.T) {
 	var attempts atomic.Int32
 	after := make(chan time.Time)
-	m := NewManager(func(network, address string) (net.Conn, error) {
+	m := mustManager(t, func(network, address string) (net.Conn, error) {
 		if attempts.Add(1) <= 2 {
 			return nil, errors.New("connection refused")
 		}
@@ -159,7 +173,7 @@ func TestManager_InitialDialFailure_Retries(t *testing.T) {
 func TestManager_PutWhileDisconnectedDoesNotBlockRecovery(t *testing.T) {
 	var attempts atomic.Int32
 	after := make(chan time.Time)
-	m := NewManager(func(network, address string) (net.Conn, error) {
+	m := mustManager(t, func(network, address string) (net.Conn, error) {
 		if attempts.Add(1) <= 2 {
 			return nil, errors.New("connection refused")
 		}
@@ -220,7 +234,7 @@ func TestManager_StopDuringReconnectDial_ClosesDialedConn(t *testing.T) {
 		var calls atomic.Int32
 		dialed := make(chan *mockConn, 1)
 		release := make(chan struct{})
-		m := NewManager(func(network, address string) (net.Conn, error) {
+		m := mustManager(t, func(network, address string) (net.Conn, error) {
 			if calls.Add(1) == 1 {
 				return &mockConn{}, nil // 初始连接成功
 			}
@@ -280,4 +294,167 @@ func TestExponential_NeverNegativeOrAboveCap(t *testing.T) {
 			}
 		}
 	}
+}
+
+// --- #371：构造期 nil-dialer fail-fast + Write 写超时契约 ---
+
+// TestManager_NilDialer_FailsFast 钉住 #371 P1-①：nil dialer 必须构造期报错，
+// 不许起一个死透的 Manager——此前 nil dialer 装配后 loop 协程在 doDial 解引用
+// 时 panic、被 GoSafe 静默回收，Take/Put 永久阻塞且无任何信号。
+func TestManager_NilDialer_FailsFast(t *testing.T) {
+	m, err := NewManager(nil, "tcp", "127.0.0.1:1", time.After)
+	if err == nil {
+		m.Stop()
+		t.Fatal("NewManager(nil dialer) must fail at construction (#371)")
+	}
+	if m != nil {
+		t.Fatalf("NewManager(nil dialer) returned a manager alongside the error: %v", m)
+	}
+}
+
+// deadlineHonoringConn 模拟「写挂起到 SetWriteDeadline 设定的 deadline 才
+// 返回」的连接：黑 hole 对端（TCP 零窗口）的最小可测形态。deadline 未设
+// （零值）时立即报错——Manager.Write 必须先设 deadline 才写。
+type deadlineHonoringConn struct {
+	mockConn
+	mu       sync.Mutex
+	deadline time.Time
+	setCalls int
+}
+
+func (c *deadlineHonoringConn) SetWriteDeadline(t time.Time) error {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.deadline = t
+	if !t.IsZero() {
+		// 只计「真正设定的写 deadline」；写后的清除（time.Time{}）不算
+		c.setCalls++
+	}
+	return nil
+}
+
+func (c *deadlineHonoringConn) writeDeadlineCalls() int {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.setCalls
+}
+
+func (c *deadlineHonoringConn) clearedWriteDeadline() bool {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.deadline.IsZero()
+}
+
+func (c *deadlineHonoringConn) Write(b []byte) (int, error) {
+	c.mu.Lock()
+	dl := c.deadline
+	c.mu.Unlock()
+	if !dl.IsZero() {
+		// 挂起到 deadline：真黑洞对端的 conn.Write 在 deadline 到点前不返回
+		if d := time.Until(dl); d > 0 {
+			time.Sleep(d)
+		}
+	}
+	return 0, fmt.Errorf("write timeout: %w", os.ErrDeadlineExceeded)
+}
+
+// TestManager_Write_TimeoutBoundedAndReconnects 钉住 #371 P1-②：Write 面对
+// 黑洞对端必须有界返回——WithWriteTimeout(50ms) 下 Write 在 deadline 到点后
+// 以 os.ErrDeadlineExceeded 形态报错，且错误经 Put(err) 触发重连（拨号次数
+// ≥2）；写后 deadline 被清除，不残留污染调用方的直写。
+func TestManager_Write_TimeoutBoundedAndReconnects(t *testing.T) {
+	const timeout = 50 * time.Millisecond
+	var attempts atomic.Int32
+	c := &deadlineHonoringConn{}
+	after := make(chan time.Time, 4)
+	m := mustManager(t,
+		func(network, address string) (net.Conn, error) {
+			if attempts.Add(1) == 1 {
+				return c, nil
+			}
+			return &mockConn{}, nil
+		},
+		"tcp", "127.0.0.1:1",
+		func(time.Duration) <-chan time.Time { return after },
+		WithWriteTimeout(timeout),
+	)
+
+	start := time.Now()
+	_, err := m.Write([]byte("hello"))
+	elapsed := time.Since(start)
+	if err == nil {
+		t.Fatal("expected a write timeout error")
+	}
+	if !errors.Is(err, os.ErrDeadlineExceeded) {
+		t.Fatalf("write timeout error must wrap os.ErrDeadlineExceeded, got %v", err)
+	}
+	if elapsed < timeout {
+		t.Fatalf("Write returned in %v, want ≥ write timeout %v", elapsed, timeout)
+	}
+	if elapsed > 2*time.Second {
+		t.Fatalf("Write returned in %v, want bounded near the write timeout", elapsed)
+	}
+	if got := c.writeDeadlineCalls(); got != 1 {
+		t.Fatalf("SetWriteDeadline called %d times, want 1 (set before write)", got)
+	}
+	if !c.clearedWriteDeadline() {
+		t.Fatal("write deadline must be cleared after Write, not left stale on the conn")
+	}
+
+	// 超时错误经 Put(err) 触发重连：退避触发后拿到新连接，拨号次数 ≥2
+	select {
+	case after <- time.Now():
+	case <-time.After(time.Second):
+		t.Fatal("reconnect was never scheduled after write timeout")
+	}
+	deadline := time.Now().Add(2 * time.Second)
+	for time.Now().Before(deadline) {
+		if attempts.Load() >= 2 {
+			m.Stop()
+			return
+		}
+		time.Sleep(2 * time.Millisecond)
+	}
+	m.Stop()
+	t.Fatalf("write timeout did not trigger reconnect (attempts=%d)", attempts.Load())
+}
+
+// TestManager_Write_TimeoutAssembly 钉住 #371 的装配事实：缺省写超时是
+// DefaultWriteTimeout（10s）；WithWriteTimeout(d>0) 生效；WithWriteTimeout(0)
+// 视为未提供、回退缺省（构造期非法值总则②）。
+func TestManager_Write_TimeoutAssembly(t *testing.T) {
+	if DefaultWriteTimeout <= 0 {
+		t.Fatalf("DefaultWriteTimeout = %v, want > 0", DefaultWriteTimeout)
+	}
+	m := mustManager(t,
+		func(network, address string) (net.Conn, error) { return &mockConn{}, nil },
+		"tcp", "127.0.0.1:1",
+		func(time.Duration) <-chan time.Time { return nil },
+	)
+	if m.writeTimeout != DefaultWriteTimeout {
+		t.Fatalf("default writeTimeout = %v, want DefaultWriteTimeout %v", m.writeTimeout, DefaultWriteTimeout)
+	}
+	m.Stop()
+
+	m2 := mustManager(t,
+		func(network, address string) (net.Conn, error) { return &mockConn{}, nil },
+		"tcp", "127.0.0.1:1",
+		func(time.Duration) <-chan time.Time { return nil },
+		WithWriteTimeout(3*time.Second),
+	)
+	if m2.writeTimeout != 3*time.Second {
+		t.Fatalf("WithWriteTimeout(3s) not applied: writeTimeout = %v", m2.writeTimeout)
+	}
+	m2.Stop()
+
+	m3 := mustManager(t,
+		func(network, address string) (net.Conn, error) { return &mockConn{}, nil },
+		"tcp", "127.0.0.1:1",
+		func(time.Duration) <-chan time.Time { return nil },
+		WithWriteTimeout(0),
+	)
+	if m3.writeTimeout != DefaultWriteTimeout {
+		t.Fatalf("WithWriteTimeout(0) must fall back to default, got %v", m3.writeTimeout)
+	}
+	m3.Stop()
 }

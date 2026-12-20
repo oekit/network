@@ -69,8 +69,8 @@ type Broadcaster struct {
 	broadcast  chan *broadcastMessage
 	stop       chan struct{}
 	closed     atomic.Bool
-	// waitTimeout 是单轮广播等待所有写完成的上界, NewBroadcaster 设默认值,
-	// 测试(同包)可调短
+	// waitTimeout 是单轮广播等待所有写完成的上界, 默认 defaultBroadcastWaitTimeout,
+	// 可经 BroadcasterOptions.WaitTimeout 调整, 测试(同包)可直设
 	waitTimeout time.Duration
 	// writeMu 按 Conn 记录串行写锁条目（#87）：保证同一连接上任意时刻至多
 	// 一个在途 WriteMessage——websocket 连接并发写会导致帧交错损坏。
@@ -103,15 +103,61 @@ type connWriteEntry struct {
 	users int
 }
 
-// NewBroadcaster 创建并启动广播器。
+// NewBroadcaster 创建并启动广播器（全默认配置）。
+//
+// 需要调单轮广播上界或通道深度时用 NewBroadcasterWithOptions。
 func NewBroadcaster() *Broadcaster {
+	return NewBroadcasterWithOptions(BroadcasterOptions{})
+}
+
+// BroadcasterOptions 是 NewBroadcasterWithOptions 的可选项（#371，形态对齐
+// 同包 NewOutbox 的 OutboxOptions）。零值 = 全默认（与 NewBroadcaster 逐字节
+// 等价），既有行为不变。
+type BroadcasterOptions struct {
+	// WaitTimeout 是单轮广播「等待所有写完成」的上界。零值或负值 = 缺省
+	// defaultBroadcastWaitTimeout（writeTimeout+1s）。调短只影响「放弃等
+	// 慢消费者」的等待时长（慢连接的在途写由串行写锁 + 连接层错误收敛），
+	// 不改变任何投递语义。
+	WaitTimeout time.Duration
+
+	// BroadcastQueue 是 broadcast 通道的缓冲深度。零值或负值 = 无缓冲（=
+	// 默认，与既有行为逐字节一致）：慢房间占住 run() 的一轮期间，其他房间
+	// 的 Broadcast 调用阻塞到该轮结束。正数开启缓冲后，慢房间占住 run()
+	// 时其他房间的 Broadcast 在缓冲耗尽前不再阻塞——但 **「返回即已投递」
+	// 的会合保证随之消失**（帧可能还在缓冲里等 run() 消费），依赖该保证的
+	// 调用方（如「Register 后立即 Broadcast 必达」的测试编排）不可开启。
+	BroadcastQueue int
+
+	// RegisterQueue 是 register/unregister 通道的共享缓冲深度（两条通道
+	// 同深，保持注册/注销对称）。零值或负值 = 无缓冲（= 默认）：Register/
+	// Unregister 返回即已入房/离房（经 run() 会合处理）。正数开启缓冲后
+	// 同样失去「返回即生效」的会合保证。
+	RegisterQueue int
+}
+
+// NewBroadcasterWithOptions 创建并启动广播器，可调单轮广播上界与通道深度
+// （#371）。零值 options 与 NewBroadcaster 等价。
+func NewBroadcasterWithOptions(opts BroadcasterOptions) *Broadcaster {
+	waitTimeout := opts.WaitTimeout
+	if waitTimeout <= 0 {
+		waitTimeout = defaultBroadcastWaitTimeout
+	}
+	// 队列深度非正数一律无缓冲（= 默认）；负值与零值同义，不另设非法路径。
+	broadcastQueue := opts.BroadcastQueue
+	if broadcastQueue < 0 {
+		broadcastQueue = 0
+	}
+	registerQueue := opts.RegisterQueue
+	if registerQueue < 0 {
+		registerQueue = 0
+	}
 	b := &Broadcaster{
 		rooms:       make(map[string]map[Conn]bool),
-		register:    make(chan *registration),
-		unregister:  make(chan *registration),
-		broadcast:   make(chan *broadcastMessage),
+		register:    make(chan *registration, registerQueue),
+		unregister:  make(chan *registration, registerQueue),
+		broadcast:   make(chan *broadcastMessage, broadcastQueue),
 		stop:        make(chan struct{}),
-		waitTimeout: defaultBroadcastWaitTimeout,
+		waitTimeout: waitTimeout,
 		writeMu:     make(map[Conn]*connWriteEntry),
 	}
 	async.GoSafe(b.run)

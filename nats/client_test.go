@@ -1,9 +1,11 @@
 package nats
 
 import (
+	"context"
 	"testing"
 	"time"
 
+	natsserver "github.com/nats-io/nats-server/v2/test"
 	"github.com/nats-io/nats.go"
 )
 
@@ -81,5 +83,49 @@ func TestNewClient_BadURL(t *testing.T) {
 	_, err := NewClient("nats://invalid:99999")
 	if err == nil {
 		t.Error("expected error for invalid URL")
+	}
+}
+
+// --- #371：WithConnectTimeout / WithPingInterval 装配与真连冒烟 ---
+
+func TestOptions_ConnectTimeoutAndPingInterval(t *testing.T) {
+	o := options{}
+	WithConnectTimeout(7 * time.Second)(&o)
+	WithPingInterval(30 * time.Second)(&o)
+	if o.connectTimeout != 7*time.Second {
+		t.Errorf("expected connectTimeout 7s, got %v", o.connectTimeout)
+	}
+	if o.pingInterval != 30*time.Second {
+		t.Errorf("expected pingInterval 30s, got %v", o.pingInterval)
+	}
+
+	// 零值 = 未提供：装配载体保持零值，NewClient 不覆盖上游缺省（2s/2min）
+	zero := options{}
+	WithConnectTimeout(0)(&zero)
+	WithPingInterval(0)(&zero)
+	if zero.connectTimeout != 0 || zero.pingInterval != 0 {
+		t.Errorf("zero option must leave the knob unset, got %v/%v", zero.connectTimeout, zero.pingInterval)
+	}
+}
+
+// TestNewClient_WithConnectTimeoutAndPingInterval 真连冒烟：两个旋钮显式
+// 提供时不改变连接成立的事实（嵌入式服务，随机端口）。
+func TestNewClient_WithConnectTimeoutAndPingInterval(t *testing.T) {
+	portOpts := natsserver.DefaultTestOptions
+	portOpts.Port = -1
+	srv := natsserver.RunServer(&portOpts)
+	t.Cleanup(func() { srv.Shutdown() })
+
+	c, err := NewClient(
+		srv.ClientURL(),
+		WithConnectTimeout(5*time.Second),
+		WithPingInterval(30*time.Second),
+	)
+	if err != nil {
+		t.Fatalf("NewClient: %v", err)
+	}
+	t.Cleanup(func() { _ = c.Close(context.Background()) })
+	if !c.IsConnected() {
+		t.Fatal("expected connected client")
 	}
 }

@@ -60,12 +60,14 @@ func (c *Client) runCloseHooks() {
 type NatsOption func(*options)
 
 type options struct {
-	name          string
-	reconnectWait time.Duration
-	maxReconnects int
-	onDisconnect  func(conn *nats.Conn, err error)
-	onReconnect   func(conn *nats.Conn)
-	onClose       func(conn *nats.Conn)
+	name           string
+	reconnectWait  time.Duration
+	maxReconnects  int
+	connectTimeout time.Duration
+	pingInterval   time.Duration
+	onDisconnect   func(conn *nats.Conn, err error)
+	onReconnect    func(conn *nats.Conn)
+	onClose        func(conn *nats.Conn)
 }
 
 // WithName 设置客户端名称（用于 NATS 监控）。
@@ -81,6 +83,18 @@ func WithReconnectWait(d time.Duration) NatsOption {
 // WithMaxReconnects 设置最大重连次数，-1 表示无限重连（默认）。
 func WithMaxReconnects(n int) NatsOption {
 	return func(o *options) { o.maxReconnects = n }
+}
+
+// WithConnectTimeout 设置单次连接尝试的超时（nats.Timeout，#371）。
+// 零值 = 不覆盖，保持上游缺省 2 秒。
+func WithConnectTimeout(d time.Duration) NatsOption {
+	return func(o *options) { o.connectTimeout = d }
+}
+
+// WithPingInterval 设置客户端向服务端发探活 ping 的间隔（nats.PingInterval，
+// #371）。零值 = 不覆盖，保持上游缺省 2 分钟。
+func WithPingInterval(d time.Duration) NatsOption {
+	return func(o *options) { o.pingInterval = d }
 }
 
 // WithDisconnectHandler 设置断开连接回调。
@@ -143,6 +157,14 @@ func NewClient(urls string, opts ...NatsOption) (*Client, error) {
 
 	if o.name != "" {
 		natsOpts = append(natsOpts, nats.Name(o.name))
+	}
+	// 连接超时/探活间隔只在显式提供（>0）时覆盖（#371）：零值保持上游缺省
+	// （Timeout 2s / PingInterval 2min），缺省行为不变。
+	if o.connectTimeout > 0 {
+		natsOpts = append(natsOpts, nats.Timeout(o.connectTimeout))
+	}
+	if o.pingInterval > 0 {
+		natsOpts = append(natsOpts, nats.PingInterval(o.pingInterval))
 	}
 
 	conn, err := nats.Connect(urls, natsOpts...)
