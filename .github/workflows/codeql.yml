@@ -16,4 +16,4 @@ jobs:
     name: CodeQL Go
     uses: oekit/.github/.github/workflows/codeql-go.yml@main
     with:
-      go-version: '1.27'
+      go-version: '1.26'
