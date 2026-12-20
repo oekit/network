@@ -31,31 +31,86 @@ type Manager struct {
 	address string
 	after   AfterFunc
 
+	// writeTimeout 是 Write 面的写超时上界（#371）：直写裸 conn 无上界时，
+	// 黑洞对端（TCP 零窗口/半开）会让唯一的使用 goroutine 卡死在 Write 上，
+	// Put 永不触发、重连永不排定——Manager 整体停摆且无信号。
+	writeTimeout time.Duration
+
 	takec    chan net.Conn
 	putc     chan error
 	stopc    chan struct{}
 	stopOnce sync.Once
 }
 
+// DefaultWriteTimeout 是 Manager.Write 的默认写超时（#371）。
+//
+// Write 直写裸 conn 没有超时：黑洞对端（TCP 零窗口——连接活着但对端永不
+// 读）会让 conn.Write 永久阻塞。Take/Put 与 Write 都设计为单 goroutine
+// 使用，唯一的使用 goroutine 卡死 ⇒ Put 永不触发、重连永不排定——整个
+// Manager 停摆且无任何信号。10s 与 DefaultDialTimeout 同量级（探测类
+// ≤10s 口径）：远大于正常写 RT，又把最坏情况从「永久」压回一个可恢复的
+// 有界窗口——超时错误经既有 Put(err) 链路触发重连，Manager 自愈。
+const DefaultWriteTimeout = 10 * time.Second
+
+// ManagerOption 配置 Manager 的可选参数。
+type ManagerOption func(*managerConfig)
+
+// managerConfig 是 ManagerOption 的装配载体（#371）。
+type managerConfig struct {
+	writeTimeout time.Duration
+}
+
+// WithWriteTimeout 设置 Write 面的写超时（#371）。
+//
+// 非正数视为「未提供」，回退 DefaultWriteTimeout（构造期非法值总则②：
+// 零值 = 显式回退默认）。写超时错误经 Put(err) 触发重连，Manager 自愈；
+// 需要完全无界的写请绕过 Write 直接操作 Take 返回的 conn（自己承担
+// 黑洞对端停摆的风险）。
+func WithWriteTimeout(d time.Duration) ManagerOption {
+	return func(c *managerConfig) {
+		if d > 0 {
+			c.writeTimeout = d
+		}
+	}
+}
+
 // NewManager 创建一个连接管理器。
 //
 // 参数：
-//   - d: 连接创建函数
+//   - d: 连接创建函数；nil 构造期报错（#371）——此前 nil dialer 会让
+//     loop 协程在 doDial 解引用时 panic、被 GoSafe 静默回收，Manager
+//     死透且 Take 永久阻塞无任何信号；构造期 fail-fast（对齐同仓
+//     sshx.Dial 的 nil-cc error，dial.go）。
 //   - network/address: 传递给 Dialer
 //   - after: 时间控制函数（测试可注入，生产用 time.After）
-func NewManager(d Dialer, network, address string, after AfterFunc) *Manager {
+//   - opts: 可选项（WithWriteTimeout 等）
+//
+// ⚠️ BREAKING（#371，0.x 允许）：签名由 `*Manager` 改为 `(*Manager, error)`
+// ——本仓非测试代码无 panic 先例，构造期非法值统一走 error 面（同 sshx.Dial
+// /nats.NewClient）。
+func NewManager(d Dialer, network, address string, after AfterFunc, opts ...ManagerOption) (*Manager, error) {
+	if d == nil {
+		return nil, errors.New("conn: NewManager: nil dialer")
+	}
+	cfg := managerConfig{writeTimeout: DefaultWriteTimeout}
+	for _, opt := range opts {
+		if opt != nil {
+			opt(&cfg)
+		}
+	}
 	m := &Manager{
-		dialer:  d,
-		network: network,
-		address: address,
-		after:   after,
+		dialer:       d,
+		network:      network,
+		address:      address,
+		after:        after,
+		writeTimeout: cfg.writeTimeout,
 
 		takec: make(chan net.Conn),
 		putc:  make(chan error),
 		stopc: make(chan struct{}),
 	}
 	async.GoSafe(m.loop)
-	return m
+	return m, nil
 }
 
 // DefaultDialTimeout 是 NewDefaultManager 拨号超时（#77）。
@@ -72,8 +127,12 @@ const DefaultDialTimeout = 10 * time.Second
 var defaultDial = (&net.Dialer{Timeout: DefaultDialTimeout}).Dial
 
 // NewDefaultManager 创建一个使用默认配置的连接管理器。
-// 拨号带 DefaultDialTimeout 超时（#77），重连退避用 time.After。
-func NewDefaultManager(network, address string) *Manager {
+// 拨号带 DefaultDialTimeout 超时（#77），重连退避用 time.After，
+// Write 带默认写超时 DefaultWriteTimeout（#371）。
+//
+// 签名与 NewManager 对称（#371）：defaultDial 恒非 nil，error 实际不可达，
+// 保留仅为本仓「构造器统一 (T, error) 面」的形态一致。
+func NewDefaultManager(network, address string) (*Manager, error) {
 	return NewManager(
 		defaultDial,
 		network,
@@ -113,12 +172,27 @@ func (m *Manager) Stop() {
 // Write 是便捷方法：自动 Take → Write → Put。
 // 当连接不可用时返回 ErrConnectionUnavailable。
 //
+// 写超时契约（#371）：每次写前给 conn 设 DefaultWriteTimeout（可用
+// WithWriteTimeout 调整）的写 deadline，写完（无论成败）清除——直写裸 conn
+// 无上界时，黑洞对端（TCP 零窗口/半开）会让唯一的使用 goroutine 永久阻塞，
+// Put 永不触发、重连永不排定。写超时的错误经 Put(err) 触发重连，Manager
+// 自愈；错误可经 errors.Is(err, os.ErrDeadlineExceeded) 判别（底层
+// net.Conn 的标准形态，Manager 不再包一层）。SetWriteDeadline 不被支持
+// （返回 error）时按 best-effort 降级为无 deadline 直写（= 旧行为），不
+// 因连接实现缺 capability 而拒绝写。
+//
 // 注意：Write 不是并发安全的。Take/Put 设计为单 goroutine 使用，
 // 多 goroutine 调用 Write 会导致连接竞争。并发场景应由调用方加锁。
 func (m *Manager) Write(b []byte) (int, error) {
 	conn := m.Take()
 	if conn == nil {
 		return 0, ErrConnectionUnavailable
+	}
+	// deadline 设定失败的 best-effort 口径见上方 godoc；写后清除，避免
+	// 残留 deadline 影响调用方对同一 conn 的后续直写（Take 返回裸 conn，
+	// 调用方有直写权）。
+	if err := conn.SetWriteDeadline(time.Now().Add(m.writeTimeout)); err == nil {
+		defer func() { _ = conn.SetWriteDeadline(time.Time{}) }()
 	}
 	n, err := conn.Write(b)
 	if err != nil {

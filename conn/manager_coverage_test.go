@@ -38,7 +38,7 @@ func TestManager_ReconnectNotLostByStaleConn(t *testing.T) {
 		var dialCount int32
 		afterCh := make(chan time.Time, 1)
 
-		m := NewManager(
+		m := mustManager(t,
 			func(network, address string) (net.Conn, error) {
 				atomic.AddInt32(&dialCount, 1)
 				close(dialEntered)
@@ -95,15 +95,18 @@ func TestNewDefaultManager_TCP(t *testing.T) {
 	// Accept in background to unblock Dial.
 	go func() {
 		for {
-			c, err := ln.Accept()
-			if err != nil {
+			c, aerr := ln.Accept()
+			if aerr != nil {
 				return
 			}
 			_ = c
 		}
 	}()
 
-	m := NewDefaultManager("tcp", ln.Addr().String())
+	m, err := NewDefaultManager("tcp", ln.Addr().String())
+	if err != nil {
+		t.Fatalf("NewDefaultManager: %v", err)
+	}
 	defer m.Stop()
 
 	c := m.Take()
@@ -126,7 +129,10 @@ func TestNewDefaultManager_DialHasTimeout(t *testing.T) {
 		t.Fatalf("DefaultDialTimeout = %v, want > 0", DefaultDialTimeout)
 	}
 	// 立即 refused 的本地端口：只为取到 Manager 检查装配，不等待重连
-	m := NewDefaultManager("tcp", "127.0.0.1:1")
+	m, err := NewDefaultManager("tcp", "127.0.0.1:1")
+	if err != nil {
+		t.Fatalf("NewDefaultManager: %v", err)
+	}
 	defer m.Stop()
 	if fmt.Sprintf("%p", m.dialer) != fmt.Sprintf("%p", defaultDial) {
 		t.Fatal("NewDefaultManager must dial via defaultDial (DefaultDialTimeout), not bare net.Dial (#77)")
@@ -137,7 +143,7 @@ func TestNewDefaultManager_DialHasTimeout(t *testing.T) {
 // dialer returns an error → log.Error fires, returns nil conn → loop sends nil
 // to connc → takec<-nil path makes Take() return nil.
 func TestNewDefaultManager_DialFails(t *testing.T) {
-	m := NewManager(
+	m := mustManager(t,
 		func(network, address string) (net.Conn, error) {
 			return nil, errors.New("dial refused")
 		},
@@ -156,7 +162,7 @@ func TestNewDefaultManager_DialFails(t *testing.T) {
 // and exits the loop goroutine.
 func TestManager_Stop_ClosesCurrentConn(t *testing.T) {
 	conn := &mockConn{}
-	m := NewManager(
+	m := mustManager(t,
 		func(network, address string) (net.Conn, error) { return conn, nil },
 		"tcp", "localhost:8080",
 		func(d time.Duration) <-chan time.Time { return nil },
@@ -177,7 +183,7 @@ func TestManager_Stop_ClosesCurrentConn(t *testing.T) {
 
 // TestManager_Stop_Idempotent verifies calling Stop multiple times is safe.
 func TestManager_Stop_Idempotent(t *testing.T) {
-	m := NewManager(
+	m := mustManager(t,
 		func(network, address string) (net.Conn, error) { return &mockConn{}, nil },
 		"tcp", "localhost:8080",
 		func(d time.Duration) <-chan time.Time { return nil },
@@ -191,7 +197,7 @@ func TestManager_Stop_Idempotent(t *testing.T) {
 // TestManager_Write_ConnNil covers the Write branch when Take returns nil
 // (returns ErrConnectionUnavailable instead of calling Write).
 func TestManager_Write_ConnNil(t *testing.T) {
-	m := NewManager(
+	m := mustManager(t,
 		func(network, address string) (net.Conn, error) {
 			return nil, errors.New("dial refused")
 		},
@@ -213,7 +219,7 @@ func TestManager_Loop_Reconnect(t *testing.T) {
 	var dialCount int32
 	afterCh := make(chan time.Time, 1)
 
-	m := NewManager(
+	m := mustManager(t,
 		func(network, address string) (net.Conn, error) {
 			atomic.AddInt32(&dialCount, 1)
 			return &mockConn{}, nil

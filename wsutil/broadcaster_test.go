@@ -515,3 +515,91 @@ func TestBroadcaster_WriteLockEntriesBoundedUnderConnChurn(t *testing.T) {
 		}
 	}
 }
+
+// --- #371：BroadcasterOptions 旋钮（waitTimeout / 队列深度） ---
+
+// TestBroadcasterOptions_WaitTimeoutKnob 钉住 #371 P2：WaitTimeout 经 options
+// 生效——慢连接占住一轮广播时，本轮在配置的上界处放弃等待（而非写死的
+// ~6s），run() 循环恢复消费，超时轮次计数可观测。零值回退缺省。
+func TestBroadcasterOptions_WaitTimeoutKnob(t *testing.T) {
+	b := NewBroadcasterWithOptions(BroadcasterOptions{WaitTimeout: 80 * time.Millisecond})
+	defer b.Close(context.Background())
+
+	slow := &blockingConn{deadlineHonored: false}
+	fast := &mockConn{}
+	b.Register("room", slow)
+	b.Register("room", fast)
+	waitFor(t, "both conns registered", func() bool { return b.GetRoomCount("room") == 2 })
+
+	// 本轮广播在 80ms 上界放弃等待（远小于写死的 ~6s），调用不被拖死
+	start := time.Now()
+	b.Broadcast("room", []byte("m1"))
+	if elapsed := time.Since(start); elapsed > 2*time.Second {
+		t.Fatalf("broadcast blocked %v, want bounded by the 80ms WaitTimeout", elapsed)
+	}
+	waitFor(t, "timeout round observable", func() bool { return b.Stats().TimeoutRounds >= 1 })
+
+	// run() 恢复响应：下一轮广播不被上一轮的慢写拖死
+	done := make(chan struct{})
+	go func() {
+		b.Broadcast("room", []byte("m2"))
+		close(done)
+	}()
+	select {
+	case <-done:
+	case <-time.After(5 * time.Second):
+		t.Fatal("second Broadcast blocked forever — run loop still stuck")
+	}
+	b.Unregister("room", fast)
+}
+
+// TestBroadcasterOptions_ZeroValueEqualsDefault 钉住零值语义：零值 options
+// 与 NewBroadcaster 全默认一致（缺省行为不变是本波红线）。
+func TestBroadcasterOptions_ZeroValueEqualsDefault(t *testing.T) {
+	b := NewBroadcasterWithOptions(BroadcasterOptions{})
+	defer b.Close(context.Background())
+	if b.waitTimeout != defaultBroadcastWaitTimeout {
+		t.Fatalf("zero-value WaitTimeout must fall back to default, got %v", b.waitTimeout)
+	}
+	if cap(b.broadcast) != 0 || cap(b.register) != 0 || cap(b.unregister) != 0 {
+		t.Fatalf("zero-value queues must stay unbuffered: broadcast=%d register=%d unregister=%d",
+			cap(b.broadcast), cap(b.register), cap(b.unregister))
+	}
+}
+
+// TestBroadcasterOptions_BufferedBroadcastQueue 钉住 BroadcastQueue 旋钮：
+// 慢房间占住 run() 的一轮期间（handleBroadcast 执行中），带缓冲的 broadcast
+// 通道让其他房间的 Broadcast 在缓冲耗尽前不阻塞——这正是无缓冲默认形态的
+// 痛点（慢房间一轮 ~waitTimeout 期间所有房间的 Broadcast 全部阻塞）。
+func TestBroadcasterOptions_BufferedBroadcastQueue(t *testing.T) {
+	b := NewBroadcasterWithOptions(BroadcasterOptions{
+		WaitTimeout:    300 * time.Millisecond,
+		BroadcastQueue: 2,
+	})
+	defer b.Close(context.Background())
+
+	stuck := newGateConn()
+	b.Register("room:slow", stuck)
+	other := &mockConn{}
+	b.Register("room:other", other)
+	waitFor(t, "both rooms registered", func() bool {
+		return b.GetRoomCount("room:slow") == 1 && b.GetRoomCount("room:other") == 1
+	})
+
+	// 慢房间占住 run()：写进入并卡住（handleBroadcast 在等 waitTimeout）
+	b.Broadcast("room:slow", []byte("m1"))
+	<-stuck.entered
+
+	// 慢房间占住 run() 期间，其他房间的广播落进缓冲、调用立即返回
+	// （无缓冲默认形态下这里会阻塞到本轮 300ms 超时）
+	start := time.Now()
+	b.Broadcast("room:other", []byte("o1"))
+	b.Broadcast("room:other", []byte("o2"))
+	if elapsed := time.Since(start); elapsed > 100*time.Millisecond {
+		t.Fatalf("buffered broadcasts blocked %v during a stalled round, want prompt enqueue", elapsed)
+	}
+
+	// 放行慢写：本轮结束，缓冲里的两帧被依次消费
+	close(stuck.release)
+	waitFor(t, "other room receives both frames", func() bool { return other.writtenCount() == 2 })
+}
