@@ -1,5 +1,9 @@
 # Changelog — oekit/network
 
+## [v0.17.0] — 2026-12-20
+
+- BREAKING: conn 构造期 nil-dialer fail-fast（原 nil dialer 到首次使用才炸，现在构造即报错）+ Write 写超时契约（默认 10s，可用 WithWriteTimeout 调）（#371）；feat(wsutil): Broadcaster 广播旋钮；feat(nats): 连接超时/探活旋钮；fix(streamx): Close 幂等守卫 + 消除代码模式机检 5 条新增违例（matrix-tools#415）；fix(sshx): ParseSinglePublicKey 兑现「恰好一把」——拒一行塞两把（#151）；chore(deps): 三方依赖全量升级到最新
+
 ## [v0.16.0] — 2026-12-10
 
 - **BREAKING**: streamx Source/Sink 接口 Close 迁移 Close(ctx) error（滚动升级需同步调用方）; feat(api-lifecycle): 接入 API 生命周期清单与门禁（--check-compat-doc）（#333）; fix(wsutil): 广播写 panic 就地转错误走失败出口——计数+Warn+注销（审计 P3-2 收口，#338）; docs(wsutil): #326 丢帧可观测性契约入 README（#332）; build(deps): x/crypto 升级收编（#334）
