@@ -177,9 +177,9 @@ func (m *Manager) Stop() {
 // 无上界时，黑洞对端（TCP 零窗口/半开）会让唯一的使用 goroutine 永久阻塞，
 // Put 永不触发、重连永不排定。写超时的错误经 Put(err) 触发重连，Manager
 // 自愈；错误可经 errors.Is(err, os.ErrDeadlineExceeded) 判别（底层
-// net.Conn 的标准形态，Manager 不再包一层）。SetWriteDeadline 不被支持
-// （返回 error）时按 best-effort 降级为无 deadline 直写（= 旧行为），不
-// 因连接实现缺 capability 而拒绝写。
+// net.Conn 的标准形态，Manager 不再包一层）。SetWriteDeadline 失败时
+// fail closed：不降级为无 deadline 直写，而是直接返回该错误并经 Put(err)
+// 触发重连——写超时上界是安全契约，缺 capability 的连接不可用。
 //
 // 注意：Write 不是并发安全的。Take/Put 设计为单 goroutine 使用，
 // 多 goroutine 调用 Write 会导致连接竞争。并发场景应由调用方加锁。
@@ -188,12 +188,15 @@ func (m *Manager) Write(b []byte) (int, error) {
 	if conn == nil {
 		return 0, ErrConnectionUnavailable
 	}
-	// deadline 设定失败的 best-effort 口径见上方 godoc；写后清除，避免
-	// 残留 deadline 影响调用方对同一 conn 的后续直写（Take 返回裸 conn，
-	// 调用方有直写权）。
-	if err := conn.SetWriteDeadline(time.Now().Add(m.writeTimeout)); err == nil {
-		defer func() { _ = conn.SetWriteDeadline(time.Time{}) }()
+	// deadline 设定失败即 fail closed：写超时上界无法保证时拒绝写并走
+	// 既有 Put(err) 重连路径，不静默降级为无界直写。写后清除，避免残留
+	// deadline 影响调用方对同一 conn 的后续直写（Take 返回裸 conn，调用
+	// 方有直写权）。
+	if err := conn.SetWriteDeadline(time.Now().Add(m.writeTimeout)); err != nil {
+		m.Put(err)
+		return 0, err
 	}
+	defer func() { _ = conn.SetWriteDeadline(time.Time{}) }()
 	n, err := conn.Write(b)
 	if err != nil {
 		m.Put(err)

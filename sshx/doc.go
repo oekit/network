@@ -9,7 +9,8 @@
 //
 //   - Dial：两段界限的拨号（连接一段、握手一段），并接受调用方的总预算
 //   - DialWithPolicy：Dial + 预算内按类重拨（超时抖动重拨、拒绝判定不重拨，
-//     预算跨尝试共享不放大——#125）
+//     预算跨尝试共享不放大——#125；DialPolicy.Retries 零值 = 不重拨，
+//     默认重拨一次策略用 DefaultDialPolicy）
 //   - LoadSigner / DetectKeyType：私钥的读、解析与类型识别
 //   - PublicKeyType：公钥的类型识别
 //   - StartKeepAlive：空闲连接的保活

@@ -30,10 +30,13 @@ import (
 
 // DialPolicy 决定哪类失败可以重拨、拨几次、预算怎么花（#125）。
 //
-// 零值可用：重拨 1 次、只认 ErrHandshakeTimeout、立即重拨——即「预算内的
-// 握手超时重拨一次」这条下游实证出来的默认策略。
+// Retries 零值 = 不重拨（0 次重拨，总尝试 1 次）；负数在 DialWithPolicy
+// 入口即返回错误；正数为重拨次数上限。需要「预算内握手超时重拨一次」的
+// 默认策略用 DefaultDialPolicy（Retries=1）：只认 ErrHandshakeTimeout、
+// 立即重拨——下游实证出来的策略，但不再由零值隐式承载。
 type DialPolicy struct {
-	// Retries 预算内的重拨次数上限（总尝试 = 1 + Retries）。零值即默认 1。
+	// Retries 预算内的重拨次数上限（总尝试 = 1 + Retries）。零值 = 0 次
+	// 重拨（不重拨）；负数非法（DialWithPolicy 返回错误）。
 	Retries int
 	// Retryable 判定一次失败是否值得重拨。nil = 默认只认 ErrHandshakeTimeout
 	// ——超时是抖动，「连接从未建立」的前提下重拨安全；拒绝类
@@ -45,6 +48,10 @@ type DialPolicy struct {
 	// 不因重拨放大。
 	Backoff func(attempt int) time.Duration
 }
+
+// DefaultDialPolicy 是默认重拨策略：预算内握手超时重拨一次（Retries=1）、
+// 立即重拨。需要「不重拨」时用零值 DialPolicy{}。
+var DefaultDialPolicy = DialPolicy{Retries: 1}
 
 // DialWithPolicy = Dial + 预算内按类重拨（#125）。
 //
@@ -64,11 +71,11 @@ func DialWithPolicy(ctx context.Context, addr string, cc *ssh.ClientConfig, opts
 	if cc == nil {
 		return nil, pkgerrors.Newf("dial %s: no client config", addr)
 	}
+	if policy.Retries < 0 {
+		return nil, pkgerrors.Newf("dial %s: DialPolicy.Retries must be >= 0, got %d", addr, policy.Retries)
+	}
 	ctx = contextx.OrBackground(ctx)
 	retries := policy.Retries
-	if retries <= 0 {
-		retries = 1
-	}
 	retryable := policy.Retryable
 	if retryable == nil {
 		retryable = func(err error) bool { return errors.Is(err, ErrHandshakeTimeout) }
