@@ -47,8 +47,8 @@ packages:
   # ── 全部 Experimental（7 个）：工作区与跨 org 实测消费方均为 0，不承诺兼容 ──
   - pkg: conn
     level: Experimental
-    since: v0.5.0
-    reason: 连接管理原语（重拨/退避/抖动，v0.14.1 Exponential 收编 retry.SaturatedBackoff 单源、v0.11.4 抖动随机源迁 math/rand/v2，均同签名直替）。实测消费方 0 仓（工作区 22 仓 + 跨 org 候选全扫零 import）。主线上从未有过已公告 breaking：包随 v0.5.0「全新起点」首发，按「从未 breaking 取首次落地的已发布版本」口径 since 记 v0.5.0；消费方为零 ⇒ 定级 Experimental，待有生产下游接手时再评估晋升。
+    since: v0.18.0
+    reason: 连接管理原语（重拨/退避/抖动，v0.14.1 Exponential 收编 retry.SaturatedBackoff 单源、v0.11.4 抖动随机源迁 math/rand/v2，均同签名直替）。实测消费方 0 仓（工作区 22 仓 + 跨 org 候选全扫零 import）。主线上历史无已公告 breaking（包随 v0.5.0「全新起点」首发）；v0.18.0 再公告 breaking：Manager.Write 对 SetWriteDeadline 失败改为 fail-closed（返回错误并经 Put(err) 触发重连），删除无 deadline 直写降级路径。消费方为零 ⇒ 定级 Experimental，since 记本波目标发布版本 v0.18.0；待有生产下游接手时再评估晋升。
   - pkg: mq
     level: Experimental
     since: v0.14.0
@@ -63,8 +63,8 @@ packages:
     reason: unix socket 对端凭据身份原语（SO_PEERCRED / PeerTrust，「取不到 ⇒ 不信任」）。实测消费方 0 仓。v0.5.7 首发落地且主线上从未有过已公告 breaking ⇒ since 记 v0.5.7；消费方为零 ⇒ Experimental。
   - pkg: sshx
     level: Experimental
-    since: v0.6.0
-    reason: SSH 客户端原语（两段界限拨号 Dial/DialWithPolicy、凭据 LoadSigner/DetectKeyType、保活 StartKeepAlive）。实测消费方 0 仓。v0.6.0 首发落地且从未标过 BREAKING（v0.10.1 ParseSinglePublicKey 收紧已明示「不标 BREAKING：签名与既有合法输入行为不变，按既有契约收敛」）⇒ since 记 v0.6.0；消费方为零 ⇒ Experimental。
+    since: v0.18.0
+    reason: SSH 客户端原语（两段界限拨号 Dial/DialWithPolicy、凭据 LoadSigner/DetectKeyType、保活 StartKeepAlive）。实测消费方 0 仓。v0.6.0 首发落地且历史未标过 BREAKING（v0.10.1 ParseSinglePublicKey 收紧已明示「不标 BREAKING：签名与既有合法输入行为不变，按既有契约收敛」）；v0.18.0 再公告 breaking：DialPolicy.Retries 零值改为不重拨（0 次），负数入口报错，默认重拨一次策略改由显式 DefaultDialPolicy（Retries=1）承载。消费方为零 ⇒ Experimental，since 记本波目标发布版本 v0.18.0。
   - pkg: streamx
     level: Experimental
     since: v0.11.1

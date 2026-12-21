@@ -12,7 +12,7 @@ import (
 )
 
 // TestDialWithPolicy_TimeoutThenSuccess 验收样例一（#125）：超时哨兵 × 默认
-// 策略（Retries 零值 = 重拨 1 次）→ 第二次成功即返回，总耗时 ≤ 预算。
+// 策略 DefaultDialPolicy（Retries=1）→ 第二次成功即返回，总耗时 ≤ 预算。
 func TestDialWithPolicy_TimeoutThenSuccess(t *testing.T) {
 	silent := holdListener(t)
 	f := newFakeSSH(t)
@@ -30,16 +30,63 @@ func TestDialWithPolicy_TimeoutThenSuccess(t *testing.T) {
 	start := time.Now()
 	client, err := DialWithPolicy(context.Background(), f.addr(), clientConfig(),
 		DialOptions{Handshake: 150 * time.Millisecond, Budget: 3 * time.Second, dialFunc: dialFn},
-		DialPolicy{})
+		DefaultDialPolicy)
 	if err != nil {
 		t.Fatalf("预算内的超时重拨应当成功: %v", err)
 	}
 	_ = client.Close()
 	if attempts != 2 {
-		t.Fatalf("拨号 %d 次，期望 2 次（默认 Retries=1：超时重拨一次）", attempts)
+		t.Fatalf("拨号 %d 次，期望 2 次（DefaultDialPolicy Retries=1：超时重拨一次）", attempts)
 	}
 	if elapsed := time.Since(start); elapsed > 2*time.Second {
 		t.Errorf("总耗时 %s，超出共享预算口径（3s 内不该出现）", elapsed)
+	}
+}
+
+// TestDialWithPolicy_ZeroRetriesMeansNoRedial 钉住零值语义：DialPolicy{}
+// 的 Retries=0 表示不重拨（总尝试 1 次），超时错误原样返回。
+func TestDialWithPolicy_ZeroRetriesMeansNoRedial(t *testing.T) {
+	silent := holdListener(t)
+	f := newFakeSSH(t)
+
+	attempts := 0
+	dialFn := func(ctx context.Context, timeout time.Duration, network, _ string) (net.Conn, error) {
+		attempts++
+		return (&net.Dialer{Timeout: timeout}).DialContext(ctx, network, silent.Addr().String())
+	}
+	_, err := DialWithPolicy(context.Background(), f.addr(), clientConfig(),
+		DialOptions{Handshake: 80 * time.Millisecond, Budget: 3 * time.Second, dialFunc: dialFn},
+		DialPolicy{})
+	if err == nil {
+		t.Fatal("silent peer must fail")
+	}
+	var hte *HandshakeTimeoutError
+	if !errors.As(err, &hte) {
+		t.Fatalf("want typed handshake timeout, got %v", err)
+	}
+	if attempts != 1 {
+		t.Fatalf("拨号 %d 次，期望 1 次（Retries=0 = 不重拨）", attempts)
+	}
+}
+
+// TestDialWithPolicy_NegativeRetriesFailsFast 负数 Retries 在拨号前 fail-fast
+// 报错（不发起任何尝试）。
+func TestDialWithPolicy_NegativeRetriesFailsFast(t *testing.T) {
+	attempts := 0
+	dialFn := func(ctx context.Context, timeout time.Duration, network, address string) (net.Conn, error) {
+		attempts++
+		return nil, errors.New("should not be called")
+	}
+	_, err := DialWithPolicy(context.Background(), "127.0.0.1:1", clientConfig(),
+		DialOptions{dialFunc: dialFn}, DialPolicy{Retries: -1})
+	if err == nil {
+		t.Fatal("negative Retries must fail")
+	}
+	if !strings.Contains(err.Error(), "Retries") {
+		t.Fatalf("error should mention Retries, got %v", err)
+	}
+	if attempts != 0 {
+		t.Fatalf("negative Retries must fail before dialing, got %d attempts", attempts)
 	}
 }
 
@@ -210,7 +257,7 @@ func TestDialWithPolicy_BackoffRunsBetweenAttempts(t *testing.T) {
 	start := time.Now()
 	client, err := DialWithPolicy(context.Background(), f.addr(), clientConfig(),
 		DialOptions{Handshake: 100 * time.Millisecond, Budget: 3 * time.Second, dialFunc: dialFn},
-		DialPolicy{Backoff: func(attempt int) time.Duration {
+		DialPolicy{Retries: 1, Backoff: func(attempt int) time.Duration {
 			if attempt != 1 {
 				t.Errorf("Backoff attempt = %d, want 1（首次重拨）", attempt)
 			}

@@ -21,11 +21,11 @@ WebSocket 广播。与 [httpx](https://github.com/oekit/httpx) 的区别：这�
 
 | 包 | import 路径 | 做什么 |
 |---|---|---|
-| `conn` | `github.com/oekit/network/conn` | 连接管理 |
+| `conn` | `github.com/oekit/network/conn` | 连接管理（写超时 fail-closed：SetWriteDeadline 失败即报错并重连） |
 | `mq` | `github.com/oekit/network/mq` | 消息队列抽象 |
 | `nats` | `github.com/oekit/network/nats` | NATS 客户端（嵌入式测试友好）+ JetStream |
 | `peercred` | `github.com/oekit/network/peercred` | unix socket 对端凭据（`SO_PEERCRED` 取 uid）+ 受信判定 |
-| `sshx` | `github.com/oekit/network/sshx` | SSH 客户端原语：两段界限的拨号（连接/握手分开界，另受调用方总预算压住）、私钥加载与密钥类型识别、公钥类型识别、空闲连接保活 |
+| `sshx` | `github.com/oekit/network/sshx` | SSH 客户端原语：两段界限的拨号（连接/握手分开界，另受调用方总预算压住）、按类重拨（`DialPolicy.Retries` 零值=不重拨，`DefaultDialPolicy` 为重拨一次默认策略）、私钥加载与密钥类型识别、公钥类型识别、空闲连接保活 |
 | `streamx` | `github.com/oekit/network/streamx` | 流工具（事件、Hub、SSE sink） |
 | `wsutil` | `github.com/oekit/network/wsutil` | WebSocket 推送原语：房间广播器 `Broadcaster`（背压安全，慢连接超时跳过不拖死循环；写失败/跳过/超时三类丢帧均有 Warn 日志与 `Stats()` 累计计数）+ 单连接的有界出站管道 `Outbox`（保证唯一写者、慢消费者不阻塞发送方，满了只报告不处置，带 `Dropped`/`Rejected`/`Written` 计数）。两者都不依赖任何 websocket 库 |
 
@@ -94,6 +94,9 @@ client, err := sshx.Dial(ctx, "10.0.0.1:2222", &ssh.ClientConfig{
   坐在五秒握手里等一个自己不会用的结果；
 - **超时与拒绝分开说**：拒绝（`unable to authenticate`）是让调用方去降级的
   信号，超时绝不能被打扮成一个拒绝；
+- **按类重拨**：`DialWithPolicy` 用 `DialPolicy` 控制重拨次数与分类；
+  `Retries` 零值 = 不重拨、负值返回错误，默认「预算内握手超时重拨一次」
+  策略需显式传 `sshx.DefaultDialPolicy`（`Retries: 1`）；
 - **密钥类型提前问**：`DetectKeyType` / `PublicKeyType` 回答「这个密钥是什么
   类型」。服务端常常接受并报告成功、客户端在登录时才拒绝它——两端判断不
   一致时，中间没有任何东西会说明原因；

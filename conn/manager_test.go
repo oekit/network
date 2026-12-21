@@ -6,6 +6,7 @@ import (
 	"math"
 	"net"
 	"os"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -417,6 +418,70 @@ func TestManager_Write_TimeoutBoundedAndReconnects(t *testing.T) {
 	}
 	m.Stop()
 	t.Fatalf("write timeout did not trigger reconnect (attempts=%d)", attempts.Load())
+}
+
+// rejectDeadlineConn 模拟 SetWriteDeadline 返回 error 的连接实现：Manager
+// 必须 fail closed（返回该错误并走 Put(err) 重连），不得降级为无界直写。
+type rejectDeadlineConn struct {
+	mockConn
+	writeCalls atomic.Int32
+}
+
+func (c *rejectDeadlineConn) SetWriteDeadline(time.Time) error {
+	return errors.New("write deadline unsupported")
+}
+
+func (c *rejectDeadlineConn) Write(b []byte) (int, error) {
+	c.writeCalls.Add(1)
+	return len(b), nil
+}
+
+// TestManager_Write_SetWriteDeadlineFailureFailsClosed 钉住 fail-closed：
+// SetWriteDeadline 失败时 Write 必须返回该错误、不执行底层 Write，并经
+// Put(err) 触发重连——不得静默降级为无 deadline 旧行为。
+func TestManager_Write_SetWriteDeadlineFailureFailsClosed(t *testing.T) {
+	var attempts atomic.Int32
+	c := &rejectDeadlineConn{}
+	m := mustManager(t,
+		func(network, address string) (net.Conn, error) {
+			if attempts.Add(1) == 1 {
+				return c, nil
+			}
+			return &mockConn{}, nil
+		},
+		"tcp", "127.0.0.1:1",
+		func(time.Duration) <-chan time.Time {
+			ch := make(chan time.Time, 1)
+			ch <- time.Now()
+			return ch
+		},
+	)
+
+	n, err := m.Write([]byte("hello"))
+	if err == nil {
+		t.Fatal("expected SetWriteDeadline error to be returned")
+	}
+	if n != 0 {
+		t.Fatalf("Write returned n=%d, want 0 on refused write", n)
+	}
+	if !strings.Contains(err.Error(), "write deadline unsupported") {
+		t.Fatalf("Write error = %v, want SetWriteDeadline error", err)
+	}
+	if got := c.writeCalls.Load(); got != 0 {
+		t.Fatalf("underlying Write called %d times, want 0 when deadline setup fails", got)
+	}
+
+	// 错误经 Put(err) 触发重连：退避触发后拿到新连接，拨号次数 ≥2
+	deadline := time.Now().Add(2 * time.Second)
+	for time.Now().Before(deadline) {
+		if attempts.Load() >= 2 {
+			m.Stop()
+			return
+		}
+		time.Sleep(2 * time.Millisecond)
+	}
+	m.Stop()
+	t.Fatalf("SetWriteDeadline failure did not trigger reconnect (attempts=%d)", attempts.Load())
 }
 
 // TestManager_Write_TimeoutAssembly 钉住 #371 的装配事实：缺省写超时是

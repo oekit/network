@@ -26,11 +26,11 @@ level / since 逐条一致。
 
 | 包 | 级别 | since | 说明 |
 |---|---|---|---|
-| `conn` | Experimental | v0.5.0 | 连接管理原语（重拨/退避/抖动；主线自 v0.5.0 重起首发，从未 breaking） |
+| `conn` | Experimental | v0.18.0 | 连接管理原语（重拨/退避/抖动；v0.18.0 起 Write 对 SetWriteDeadline 失败 fail-closed） |
 | `mq` | Experimental | v0.14.0 | 消息队列门面（Publisher/Requester + v2 订阅面；最后 breaking v0.13.0 删 v1 订阅面） |
 | `nats` | Experimental | v0.7.12 | NATS 客户端（嵌入式测试友好 + JetStream；最后 breaking v0.7.11 Close(ctx)/RequestJSON 首参） |
 | `peercred` | Experimental | v0.5.7 | unix socket 对端凭据身份原语（v0.5.7 首发落地，从未 breaking） |
-| `sshx` | Experimental | v0.6.0 | SSH 客户端原语（两段界限拨号/凭据/保活；v0.6.0 首发，从未标 BREAKING） |
+| `sshx` | Experimental | v0.18.0 | SSH 客户端原语（两段界限拨号/凭据/保活；v0.18.0 起 Retries 零值=不重拨、默认策略移入 DefaultDialPolicy） |
 | `streamx` | Experimental | v0.11.1 | 跨协议流式事件抽象（最后 breaking v0.11.0 删 ErrStreamExhausted 别名） |
 | `wsutil` | Experimental | v0.14.1 | WebSocket 广播器 + 有界出站管道（最后 breaking v0.14.0 Close(ctx) 仓规对齐） |
 
