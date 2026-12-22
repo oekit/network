@@ -1,5 +1,10 @@
 # Changelog — oekit/network
 
+## [v0.19.0] — 2026-12-23
+
+- fix(wsutil): Broadcaster 关闭后拒绝迟到注册/广播，Close 有界等待 run 清理连接并受 ctx 约束
+fix(sshx): Dial 握手响应 ctx 取消并优先返回 ctx.Err
+
 ## [v0.18.0] — 2026-12-22
 
 - BREAKING(conn): Manager.Write 对 SetWriteDeadline 失败改为 fail-closed（返回错误并经 Put(err) 触发重连），删除无 deadline 直写降级
