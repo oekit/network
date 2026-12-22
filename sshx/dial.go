@@ -25,6 +25,7 @@ import (
 	"net"
 	"time"
 
+	"github.com/oekit/concurrency/async"
 	"github.com/oekit/pkg/contextx"
 	pkgerrors "github.com/oekit/pkg/errors"
 	"golang.org/x/crypto/ssh"
@@ -74,6 +75,9 @@ type DialOptions struct {
 // **拨号完成之后**求值（#106）：预算是总预算、锚定在 Dial 入口，ctx 的
 // 截止时间同样压住握手；连接阶段耗掉的 T 不会再让总耗时可接近 2×预算、
 // 或超出 ctx 截止时间约 T。
+// 握手期间同样响应 ctx 取消/到期：watcher 立即关闭底层连接解锁
+// ssh.NewClientConn，失败错误优先包装 ctx.Err()（errors.Is 可判
+// context.Canceled / context.DeadlineExceeded），不会等满 handshake 界限。
 // nil ctx 按 context.Background 处理，不留给调用方一个 nil 解引用 panic。
 //
 // 返回的 client 拥有这条连接：Close 它就关掉 socket。
@@ -145,9 +149,40 @@ func Dial(ctx context.Context, addr string, cc *ssh.ClientConfig, opts DialOptio
 		_ = conn.Close()
 		return nil, pkgerrors.Wrapf(err, "set the handshake deadline on %s", addr)
 	}
+	// ctx 取消/到期必须能打断握手（socket deadline 只管超时界限，取消不等于
+	// 到期；没有这条通路时带 ctx 取消的调用要等满 handshake 才会返回）。
+	// watcher 在 ctx.Done 时关闭底层连接，让阻塞的 ssh.NewClientConn 立即
+	// 以读错误解锁；handshakeDone 在握手返回后收掉 watcher，避免它误关
+	// 已经握手成功的连接。watcher 退出后才继续，确保没有并发 close 漏到
+	// 后续清 deadline/建 client 的路径上。
+	canceled := false
+	handshakeDone := make(chan struct{})
+	watchDone := make(chan struct{})
+	async.GoSafe(func() {
+		defer close(watchDone)
+		select {
+		case <-ctx.Done():
+			canceled = true
+			_ = conn.Close()
+		case <-handshakeDone:
+		}
+	})
 	clientConn, chans, reqs, herr := ssh.NewClientConn(conn, addr, cc)
-	if herr != nil {
-		_ = conn.Close()
+	close(handshakeDone)
+	<-watchDone
+	if herr != nil || canceled {
+		if clientConn != nil {
+			_ = clientConn.Close()
+		} else {
+			_ = conn.Close()
+		}
+		// 取消/到期优先于底层握手错误（watcher 关连接会让 NewClientConn
+		// 返回 "use of closed network connection" 一类错误，把它打扮成
+		// 拒绝或超时会误导调用方的重试分类）。errors.Is(err, ctx.Err())
+		// 保持可判。
+		if ctxErr := ctx.Err(); ctxErr != nil {
+			return nil, pkgerrors.Wrapf(ctxErr, "dial %s: SSH handshake interrupted", addr)
+		}
 		// 超时与拒绝是不同的失败，措辞要把它们分开：拒绝（"unable to
 		// authenticate"）是让调用方去降级的那个信号，而超时绝不能被打扮
 		// 成一个拒绝。
