@@ -1,5 +1,10 @@
 # Changelog — oekit/network
 
+## [v0.18.0] — 2026-12-22
+
+- BREAKING(conn): Manager.Write 对 SetWriteDeadline 失败改为 fail-closed（返回错误并经 Put(err) 触发重连），删除无 deadline 直写降级
+BREAKING(sshx): DialPolicy.Retries 零值语义改为 0 次重拨（不再强制 1），负值报错，新增 DefaultDialPolicy{Retries:1}
+
 ## [v0.17.0] — 2026-12-20
 
 - BREAKING: conn 构造期 nil-dialer fail-fast（原 nil dialer 到首次使用才炸，现在构造即报错）+ Write 写超时契约（默认 10s，可用 WithWriteTimeout 调）（#371）；feat(wsutil): Broadcaster 广播旋钮；feat(nats): 连接超时/探活旋钮；fix(streamx): Close 幂等守卫 + 消除代码模式机检 5 条新增违例（matrix-tools#415）；fix(sshx): ParseSinglePublicKey 兑现「恰好一把」——拒一行塞两把（#151）；chore(deps): 三方依赖全量升级到最新
