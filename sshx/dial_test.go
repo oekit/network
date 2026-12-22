@@ -293,6 +293,39 @@ func TestDial_ContextDeadlineCapsTheHandshake(t *testing.T) {
 	}
 }
 
+// TestDial_ContextCancelInterruptsHandshake 回归：握手阶段必须响应 ctx
+// 取消——只 accept 不发言的 listener 会让握手挂在默认 handshake 界限上，
+// watcher 听 ctx.Done 关底层连接后必须立刻解锁返回 context.Canceled，
+// 而不是等满默认超时（5s）。
+func TestDial_ContextCancelInterruptsHandshake(t *testing.T) {
+	ln := holdListener(t)
+
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	timer := time.AfterFunc(100*time.Millisecond, cancel)
+	defer timer.Stop()
+
+	start := time.Now()
+	client, err := Dial(ctx, ln.Addr().String(), clientConfig(), DialOptions{})
+	elapsed := time.Since(start)
+	if client != nil {
+		_ = client.Close()
+		t.Fatal("a canceled handshake must not return a client")
+	}
+	if err == nil {
+		t.Fatal("the context cancellation did not interrupt the handshake")
+	}
+	if !errors.Is(err, context.Canceled) {
+		t.Fatalf("err = %v, want context.Canceled on the error chain", err)
+	}
+	if errors.Is(err, ErrHandshakeTimeout) || errors.Is(err, ErrHandshakeRejected) {
+		t.Fatalf("a canceled handshake must not be classified as timeout/rejected: %v", err)
+	}
+	if elapsed > DefaultHandshakeTimeout/2 {
+		t.Fatalf("canceled handshake took %s; want far less than default %s", elapsed, DefaultHandshakeTimeout)
+	}
+}
+
 // TestDial_NilConfig 断言空配置是调用方的错，不是网络故障。
 func TestDial_NilConfig(t *testing.T) {
 	if _, err := Dial(context.Background(), "127.0.0.1:1", nil, DialOptions{}); err == nil {

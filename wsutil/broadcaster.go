@@ -10,6 +10,7 @@ import (
 
 	"github.com/oekit/concurrency/async"
 	"github.com/oekit/logx"
+	"github.com/oekit/pkg/contextx"
 )
 
 // wsLog 是 wsutil 包专用 logger(marshal 失败、慢消费者告警)。
@@ -68,6 +69,7 @@ type Broadcaster struct {
 	unregister chan *registration
 	broadcast  chan *broadcastMessage
 	stop       chan struct{}
+	runDone    chan struct{}
 	closed     atomic.Bool
 	// waitTimeout 是单轮广播等待所有写完成的上界, 默认 defaultBroadcastWaitTimeout,
 	// 可经 BroadcasterOptions.WaitTimeout 调整, 测试(同包)可直设
@@ -157,6 +159,7 @@ func NewBroadcasterWithOptions(opts BroadcasterOptions) *Broadcaster {
 		unregister:  make(chan *registration, registerQueue),
 		broadcast:   make(chan *broadcastMessage, broadcastQueue),
 		stop:        make(chan struct{}),
+		runDone:     make(chan struct{}),
 		waitTimeout: waitTimeout,
 		writeMu:     make(map[Conn]*connWriteEntry),
 	}
@@ -165,6 +168,7 @@ func NewBroadcasterWithOptions(opts BroadcasterOptions) *Broadcaster {
 }
 
 func (b *Broadcaster) run() {
+	defer close(b.runDone)
 	for {
 		select {
 		case reg := <-b.register:
@@ -182,6 +186,13 @@ func (b *Broadcaster) run() {
 func (b *Broadcaster) handleRegister(reg *registration) {
 	b.mu.Lock()
 	defer b.mu.Unlock()
+	// closed 复查必须在锁内完成（与 Close 的清理互斥）：Register 的快速
+	// 路径检查通过后仍可能落到 Close 窗口里——若这里不再查，连接会在
+	// Close 清理完成之后入房，从此既不被 Close 关闭、也不在房间表之外，
+	// 变成永不关闭的泄漏连接。关闭后到达的注册一律拒绝。
+	if b.closed.Load() {
+		return
+	}
 	if _, ok := b.rooms[reg.room]; !ok {
 		b.rooms[reg.room] = make(map[Conn]bool)
 	}
@@ -231,6 +242,13 @@ const defaultBroadcastWaitTimeout = writeTimeout + time.Second
 
 func (b *Broadcaster) handleBroadcast(msg *broadcastMessage) {
 	b.mu.RLock()
+	// 关闭后到达的广播在锁内复查拒绝（Close 在等待 run 退出期间不会清
+	// 房间，这段时间 run 仍可能从缓冲/竞争选到 broadcast；不复查会把帧
+	// 写给已经/即将关闭的连接）。
+	if b.closed.Load() {
+		b.mu.RUnlock()
+		return
+	}
 	conns, ok := b.rooms[msg.room]
 	if !ok {
 		b.mu.RUnlock()
@@ -500,16 +518,28 @@ func (b *Broadcaster) Stats() BroadcasterStats {
 // Close 关闭广播器，断开所有连接。
 //
 // 签名即仓规「Close(ctx) error」单入口（2026-11-28 治理波 B1 契约燃尽）：
-// 防重入守卫为 closed 的 CompareAndSwap（首次调用置位，重复调用立即返回）；
-// ctx 暂不参与有界化——关停即断开全部连接（同步 close，无排空等待窗口），
-// 错误恒 nil。
-func (b *Broadcaster) Close(_ context.Context) error {
+// 防重入守卫为 closed 的 CompareAndSwap（首次调用置位，重复调用立即返回）。
+//
+// 关闭顺序：置 closed（拒绝新注册/广播）→ 关 stop → **等 run 退出** →
+// 加锁清理房间与写锁条目并关闭全部连接。等待 run 退出让「清理完成之后
+// 不可能再有 handleRegister/handleBroadcast 触碰 rooms」成为结构保证——
+// 原实现先清理再看，并发 Register 可能落在清理之后入房且永不关闭。
+// ctx 界住等待 run 退出的上界；到期后仍执行清理（closed 复查会挡住迟到
+// 的注册/广播），并返回包装后的 ctx.Err()。nil ctx 按 Background 处理；
+// 正常关闭错误为 nil。
+func (b *Broadcaster) Close(ctx context.Context) error {
 	if !b.closed.CompareAndSwap(false, true) {
 		return nil
 	}
 	close(b.stop)
+	ctx = contextx.OrBackground(ctx)
+	var waitErr error
+	select {
+	case <-b.runDone:
+	case <-ctx.Done():
+		waitErr = ctx.Err()
+	}
 	b.mu.Lock()
-	defer b.mu.Unlock()
 	for room, conns := range b.rooms {
 		for conn := range conns {
 			_ = conn.Close()
@@ -519,5 +549,9 @@ func (b *Broadcaster) Close(_ context.Context) error {
 	// 一并丢弃写锁条目（#142）：广播器关闭后不再有新写，残留条目只会
 	// 钉住 Conn；在途写的 releaseWriteLock 对已移除条目幂等（恒等校验）。
 	clear(b.writeMu)
+	b.mu.Unlock()
+	if waitErr != nil {
+		return fmt.Errorf("wsutil.Broadcaster: close timed out waiting run loop exit: %w", waitErr)
+	}
 	return nil
 }
