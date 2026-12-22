@@ -1,5 +1,9 @@
 # Changelog — oekit/network
 
+## [v0.19.1] — 2026-12-23
+
+- fix(sshx): 握手失败路径将 clientConn.Close 错误并入原始错误（code_pattern R2 收口）
+
 ## [v0.19.0] — 2026-12-23
 
 - fix(wsutil): Broadcaster 关闭后拒绝迟到注册/广播，Close 有界等待 run 清理连接并受 ctx 约束
