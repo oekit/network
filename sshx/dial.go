@@ -172,7 +172,9 @@ func Dial(ctx context.Context, addr string, cc *ssh.ClientConfig, opts DialOptio
 	<-watchDone
 	if herr != nil || canceled {
 		if clientConn != nil {
-			_ = clientConn.Close()
+			if cerr := clientConn.Close(); cerr != nil && herr == nil {
+				herr = cerr
+			}
 		} else {
 			_ = conn.Close()
 		}
