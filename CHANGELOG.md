@@ -1,5 +1,11 @@
 # Changelog — oekit/network
 
+## [v0.19.2] — 2026-12-26
+
+- conn.NewManager 补 nil after 校验（构造期 fail-fast 返回 error），避免 loop 调用 nil 回调 panic 被 GoSafe 回收导致 Manager 静默死透、Take 永久阻塞（#395）
+
+关联问题单：network#395。
+
 ## [v0.19.1] — 2026-12-23
 
 - fix(sshx): 握手失败路径将 clientConn.Close 错误并入原始错误（code_pattern R2 收口）
