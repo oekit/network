@@ -82,7 +82,10 @@ func WithWriteTimeout(d time.Duration) ManagerOption {
 //     死透且 Take 永久阻塞无任何信号；构造期 fail-fast（对齐同仓
 //     sshx.Dial 的 nil-cc error，dial.go）。
 //   - network/address: 传递给 Dialer
-//   - after: 时间控制函数（测试可注入，生产用 time.After）
+//   - after: 时间控制函数（测试可注入，生产用 time.After）；nil 构造期报错
+//     （#395）——与 nil dialer 同形：loop 在初始拨号失败与 Put(err) 后
+//     都会调用 after，nil 函数调用 panic 被 GoSafe 静默回收，Manager
+//     死透且 Take 永久阻塞无任何信号。
 //   - opts: 可选项（WithWriteTimeout 等）
 //
 // ⚠️ BREAKING（#371，0.x 允许）：签名由 `*Manager` 改为 `(*Manager, error)`
@@ -91,6 +94,9 @@ func WithWriteTimeout(d time.Duration) ManagerOption {
 func NewManager(d Dialer, network, address string, after AfterFunc, opts ...ManagerOption) (*Manager, error) {
 	if d == nil {
 		return nil, errors.New("conn: NewManager: nil dialer")
+	}
+	if after == nil {
+		return nil, errors.New("conn: NewManager: nil after")
 	}
 	cfg := managerConfig{writeTimeout: DefaultWriteTimeout}
 	for _, opt := range opts {
