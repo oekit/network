@@ -313,6 +313,28 @@ func TestManager_NilDialer_FailsFast(t *testing.T) {
 	}
 }
 
+// TestManager_NilAfter_FailsFast 钉住 #395：nil after 必须构造期报错，
+// 口径与 #371 nil dialer 一致——此前构造器返回成功，但 loop 在初始拨号失败
+// 或 Put(err) 后调用 nil 函数：panic 被 async.GoSafe 静默回收，loop 退出后
+// takec/putc 无人消费，Take 永久阻塞、Put 阻塞到 Stop（静默死 Manager）。
+// fail-fast 后死 Manager 在结构上不可能被构造出来。
+func TestManager_NilAfter_FailsFast(t *testing.T) {
+	m, err := NewManager(
+		func(network, address string) (net.Conn, error) { return &mockConn{}, nil },
+		"tcp", "127.0.0.1:1", nil,
+	)
+	if err == nil {
+		m.Stop()
+		t.Fatal("NewManager(nil after) must fail at construction (#395)")
+	}
+	if m != nil {
+		t.Fatalf("NewManager(nil after) returned a manager alongside the error: %v", m)
+	}
+	if !strings.Contains(err.Error(), "nil after") {
+		t.Fatalf("NewManager(nil after) error = %q, want it to mention nil after", err)
+	}
+}
+
 // deadlineHonoringConn 模拟「写挂起到 SetWriteDeadline 设定的 deadline 才
 // 返回」的连接：黑 hole 对端（TCP 零窗口）的最小可测形态。deadline 未设
 // （零值）时立即报错——Manager.Write 必须先设 deadline 才写。
