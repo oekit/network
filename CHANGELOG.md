@@ -1,5 +1,11 @@
 # Changelog — oekit/network
 
+## [v0.19.3] — 2026-12-28
+
+- fix(streamx): Hub.Run 与 SliceSource.Next 补 nil ctx 兜底归一（#401）
+
+关联问题单：network#401。
+
 ## [v0.19.2] — 2026-12-26
 
 - conn.NewManager 补 nil after 校验（构造期 fail-fast 返回 error），避免 loop 调用 nil 回调 panic 被 GoSafe 回收导致 Manager 静默死透、Take 永久阻塞（#395）
