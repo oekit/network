@@ -20,6 +20,8 @@ import (
 	"errors"
 	"io"
 	"sync"
+
+	"github.com/oekit/pkg/contextx"
 )
 
 // Sequence 是单调递增的事件序号,业务可借此判断丢包/重排。
@@ -115,7 +117,11 @@ func NewSliceSource(evs []Event) *SliceSource {
 // 关闭后返回 ErrSourceClosed——此前耗尽返回自定义哨兵、关闭却抛 **Sink**
 // 语义的 ErrSinkClosed,按 `err == io.EOF` 写的消费方拿不到终止信号,
 // Hub 也把「源正常关闭」判成了源故障。
+//
+// nil ctx 按 context.Background 处理(同仓 nats/sshx/wsutil 的 nil ctx 兜底
+// 口径,#79/#101/#159):下面 select 的 <-ctx.Done() 传 nil 直接 panic。
 func (s *SliceSource) Next(ctx context.Context) (Event, error) {
+	ctx = contextx.OrBackground(ctx)
 	select {
 	case <-ctx.Done():
 		return Event{}, ctx.Err()
