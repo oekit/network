@@ -9,6 +9,7 @@ import (
 
 	"github.com/oekit/concurrency/async"
 	"github.com/oekit/logx"
+	"github.com/oekit/pkg/contextx"
 )
 
 // hubLog 是 streamx hub 专用 logger(sink emit 失败留痕)。
@@ -76,7 +77,12 @@ func (h *Hub) AttachSink(s Sink) bool {
 // 序号(#221):扇出时给未带 Sequence 的事件补号(本 Hub 单调递增),
 // 已带号的透传不覆盖——多 Source 混用且各来源自带号时序号空间可能重叠,
 // 按序号判断丢包请单 Source,或统一只由一方编号。
+//
+// nil ctx 按 context.Background 处理(同仓 nats/sshx/wsutil 的 nil ctx 兜底
+// 口径,#79/#101/#159):Run 是阻塞调度入口,下面 select 的 <-ctx.Done()
+// 以及转发给 Source.Next/Sink.Emit 的 ctx 都要非 nil,传 nil 直接 panic。
 func (h *Hub) Run(ctx context.Context) error {
+	ctx = contextx.OrBackground(ctx)
 	h.mu.RLock()
 	if len(h.sources) == 0 {
 		h.mu.RUnlock()
