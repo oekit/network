@@ -1,5 +1,11 @@
 # Changelog — oekit/network
 
+## [v0.19.4] — 2026-12-29
+
+- peercred PeerUIDFromContext/WithPeerUID 对 nil ctx 归一 Background，不再 panic（#407）
+
+关联问题单：network#407。
+
 ## [v0.19.3] — 2026-12-28
 
 - fix(streamx): Hub.Run 与 SliceSource.Next 补 nil ctx 兜底归一（#401）
