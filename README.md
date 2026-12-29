@@ -8,7 +8,7 @@
 ## 安装
 
 ```bash
-go get github.com/oekit/network@v0.19.3
+go get github.com/oekit/network@v0.19.4
 ```
 
 ## 这个仓库做什么
