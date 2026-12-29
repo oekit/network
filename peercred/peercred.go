@@ -33,6 +33,8 @@ package peercred
 import (
 	"context"
 	"net"
+
+	"github.com/oekit/pkg/contextx"
 )
 
 // PeerUID 返回连接对端的 uid（Linux 上是发起 connect() 的那个进程的 uid）。
@@ -96,12 +98,21 @@ type peerUIDContextKey struct{}
 // uid=0 在 Linux 上是 root ⇒ 把未知对端注入成 0 等于「未知 ⇒ 按 root 采信」，
 // 是最危险的一种错法（调用方拿到 ok=true 就会判 trusted）。未知就不注入 ⇒
 // PeerUIDFromContext 返回 ok=false ⇒ 按不可信处理（fail-closed）。
+//
+// nil ctx 兜底为 context.Background（口径单源：pkg/contextx.OrBackground）。
 func WithPeerUID(ctx context.Context, uid uint32) context.Context {
+	// 口径单源：pkg/contextx.OrBackground（nil = Background）。
+	ctx = contextx.OrBackground(ctx)
 	return context.WithValue(ctx, peerUIDContextKey{}, uid)
 }
 
 // PeerUIDFromContext 取出 ctx 里的对端 uid；未注入时 ok=false。
+//
+// nil ctx 兜底为 context.Background ⇒ 未注入 ⇒ 返回 (0, false)（fail-closed，
+// 不 panic）。
 func PeerUIDFromContext(ctx context.Context) (uid uint32, ok bool) {
+	// 口径单源：pkg/contextx.OrBackground（nil = Background）。
+	ctx = contextx.OrBackground(ctx)
 	v := ctx.Value(peerUIDContextKey{})
 	if v == nil {
 		return 0, false
