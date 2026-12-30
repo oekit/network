@@ -7,7 +7,7 @@ require (
 	github.com/nats-io/nats.go v1.56.0
 	github.com/oekit/concurrency v0.55.7
 	github.com/oekit/logx v0.20.1
-	github.com/oekit/pkg v0.94.2
+	github.com/oekit/pkg v0.94.3
 	github.com/oekit/tracing v0.11.2
 	golang.org/x/crypto v0.62.0
 )
