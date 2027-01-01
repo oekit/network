@@ -6,6 +6,26 @@ updates:
     directory: /
     schedule:
       interval: weekly
+    # 地板约束：业务层地板上限 1.26（口径以 matrix-tools/matrix.py 的
+    # GO_FLOOR_* 为唯一事实源；门禁 audit.py 的 check_go_floor_pairing 判红）。
+    # nats-server v2.15.4 / jwt v2.9.0 / nkeys v0.5.0 起要求 go>=1.27.0，
+    # 而 Go 要求主模块的 go 指令不得低于任何依赖 ⇒ 1.26 地板下**无可采纳版本**。
+    # 实测 2027-01-01：dependabot weekly 的 #414 就因此必然红
+    # （go: go.mod requires go >= 1.27.0 (running go 1.26.12; GOTOOLCHAIN=local)），
+    # 只能人工关单留档——而依据只躺在已关闭 PR 的评论里，下周它还会再来。
+    # 这里显式 ignore 掉越界版本：bot 不再产出按当前口径必然失败的升级，
+    # 其余可兼容依赖（如 nkeys v0.4.18）照常升级。
+    # 边界取首个要求 go>=1.27 的版本（jwt 是 v2.9.0 而非 bot 提议的 v2.9.1，
+    # nkeys 是 v0.5.0 而非 v0.5.1）。
+    # 解锁条件：本仓地板抬到 1.27+ 时删除本段 ignore，并同步 CI 的 go-version
+    # （两者必须成对，否则最低支持版本从未被验证）。
+    ignore:
+      - dependency-name: "github.com/nats-io/nats-server/v2"
+        versions: [">= 2.15.4"]
+      - dependency-name: "github.com/nats-io/jwt/v2"
+        versions: [">= 2.9.0"]
+      - dependency-name: "github.com/nats-io/nkeys"
+        versions: [">= 0.5.0"]
     groups:
       all-deps:
         patterns:
