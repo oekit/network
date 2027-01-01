@@ -1,5 +1,9 @@
 # Changelog — oekit/network
 
+## [v0.19.5] — 2027-01-01
+
+- 矩阵依赖地板对齐：concurrency v0.55.6 → v0.55.8、logx v0.20.0 → v0.20.2、pkg v0.94.0 → v0.94.4；无 API 变更
+
 ## [v0.19.4] — 2026-12-29
 
 - peercred PeerUIDFromContext/WithPeerUID 对 nil ctx 归一 Background，不再 panic（#407）
