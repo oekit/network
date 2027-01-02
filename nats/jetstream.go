@@ -44,6 +44,15 @@ type JetStream struct {
 	consumers sync.Map
 }
 
+// RawJetStream 返回底层 nats.go jetstream.JetStream，供仍需要其完整 API
+// （如临时 consumer 的 CreateConsumer）的迁移期消费方使用。
+func (js *JetStream) RawJetStream() jetstream.JetStream {
+	if js == nil {
+		return nil
+	}
+	return js.js
+}
+
 // NewJetStream 创建 JetStream v2 客户端。
 func (c *Client) NewJetStream() (*JetStream, error) {
 	js, err := jetstream.New(c.conn)
