@@ -1,5 +1,12 @@
 # Changelog — oekit/network
 
+## [v0.19.6] — 2027-01-02
+
+- fix(nats)：连接 URL 日志中的凭证脱敏（redact credentials in connected URL logs）
+
+## [v0.19.7] — 2027-01-02
+
+- feat(nats)：暴露 RawJetStream 访问器（供迁移场景直接接管底层 JetStream）
 ## [v0.19.5] — 2027-01-01
 
 - 矩阵依赖地板对齐：concurrency v0.55.6 → v0.55.8、logx v0.20.0 → v0.20.2、pkg v0.94.0 → v0.94.4；无 API 变更
