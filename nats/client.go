@@ -141,7 +141,7 @@ func NewClient(urls string, opts ...NatsOption) (*Client, error) {
 			}
 		}),
 		nats.ReconnectHandler(func(conn *nats.Conn) {
-			log.Info("reconnected", "url", conn.ConnectedUrl())
+			log.Info("reconnected", "url", conn.ConnectedUrlRedacted())
 			if o.onReconnect != nil {
 				safeLifecycleCallback("onReconnect", func() { o.onReconnect(conn) })
 			}
@@ -173,7 +173,7 @@ func NewClient(urls string, opts ...NatsOption) (*Client, error) {
 	}
 	c.conn = conn
 
-	log.Info("connected", "url", conn.ConnectedUrl())
+	log.Info("connected", "url", conn.ConnectedUrlRedacted())
 	return c, nil
 }
 
